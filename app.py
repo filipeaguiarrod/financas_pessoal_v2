@@ -582,12 +582,9 @@ with st.expander("🏦 Conta Corrente", expanded=False):
             ck_meta = ck_rec_state["meta"]
             ck_cutoff = ck_rec_state.get("cutoff")
 
-            removidos_ck = ck_stats.get("removidos", 0)
-            df_ck_disc = ck_stats.get("df_descartados", pd.DataFrame())
+            apenas_sheets_ck = ck_stats.get("apenas_sheets", 0)
             val_antigo_ck = ck_stats.get("valor_antigo", 0.0)
             val_novo_ck = ck_stats.get("valor_novo", 0.0)
-            val_ext_ck = ck_stats.get("valor_extrato", 0.0)
-            bate_ext = ck_stats.get("bate_com_extrato", True)
             filtrados_corte = ck_stats.get("filtrados_por_corte", 0)
 
             cutoff_txt = f" | corte >= **{ck_cutoff.strftime('%d/%m/%Y')}** ({filtrados_corte} anterior(es) ignorado(s))" if ck_cutoff else ""
@@ -596,88 +593,82 @@ with st.expander("🏦 Conta Corrente", expanded=False):
                 f"(capacidade máxima: {ck_meta.get('max_rows', '-')} linhas){cutoff_txt}"
             )
 
-            cm1, cm2 = st.columns(2)
-            cm1.metric("Saldo Líquido Anterior (Sheets)", _format_brl(val_antigo_ck))
-            diff_ck = round(val_novo_ck - val_antigo_ck, 2)
-            cm2.metric(
-                "Saldo Líquido Conciliado (Atual)",
-                _format_brl(val_novo_ck),
-                delta=f"{'+' if diff_ck >= 0 else ''}{_format_brl(diff_ck)}" if abs(diff_ck) >= 0.01 else "Sem diferença",
+            st.info(
+                f"**{ck_stats.get('mantidos', 0)}** casado(s) com o Sheets · "
+                f"**{apenas_sheets_ck}** mantido(s) apenas do Sheets (fora da janela do extrato) · "
+                f"**{ck_stats.get('novos', 0)}** novo(s) do extrato."
             )
 
-            if bate_ext:
-                st.success(
-                    f"✅ Bate 100% com o extrato filtrado ({_format_brl(val_ext_ck)}) — "
-                    f"**{ck_stats.get('mantidos', 0)}** mantido(s) do Sheets, **{ck_stats.get('novos', 0)}** novo(s)."
-                )
-            else:
-                st.error(f"⚠️ Diferença em relação ao extrato ({_format_brl(val_ext_ck)}): {_format_brl(val_novo_ck - val_ext_ck)}.")
+            st.caption(
+                "Desmarque **Incluir** nas linhas que não quiser gravar na planilha e ajuste qualquer **Categoria** diretamente na tabela."
+            )
+            editor_input_df = df_ck_rec[["categoria", "Data", "Lançamento", "Banco", "Valor", "_status"]].copy()
+            editor_input_df.insert(0, "incluir", True)
 
-            tab_ck_final, tab_ck_disc = st.tabs([
-                f"📋 Consolidado Final ({len(df_ck_rec)})",
-                f"🗑️ Apenas no Sheets ({removidos_ck})",
-            ])
+            edited_ck_df = st.data_editor(
+                editor_input_df,
+                use_container_width=True,
+                hide_index=True,
+                disabled=["Data", "Lançamento", "Banco", "Valor", "_status"],
+                column_config={
+                    "incluir": st.column_config.CheckboxColumn("Incluir", default=True, width="small"),
+                    "categoria": st.column_config.TextColumn("Categoria"),
+                    "Data": st.column_config.TextColumn("Data"),
+                    "Lançamento": st.column_config.TextColumn("Lançamento"),
+                    "Banco": st.column_config.TextColumn("Banco"),
+                    "Valor": st.column_config.NumberColumn("Valor (R$)", format="%.2f"),
+                    "_status": st.column_config.TextColumn("Status"),
+                },
+                key=f"ck_rec_editor_{ck_meta['mes']}_{len(editor_input_df)}",
+            )
 
-            with tab_ck_final:
-                st.caption("Você pode ajustar qualquer **categoria** diretamente na tabela antes de enviar ao Google Sheets.")
-                edited_ck_df = st.data_editor(
-                    df_ck_rec[["categoria", "Data", "Lançamento", "Banco", "Valor", "_status"]],
+            selected_ck_df = edited_ck_df[edited_ck_df["incluir"] == True].drop(columns=["incluir"]).reset_index(drop=True)
+            excluded_count = len(edited_ck_df) - len(selected_ck_df)
+            val_selected_ck = round(float(selected_ck_df["Valor"].sum()), 2) if not selected_ck_df.empty else 0.0
+
+            cm1, cm2 = st.columns(2)
+            cm1.metric("Saldo Líquido Anterior (Sheets)", _format_brl(val_antigo_ck))
+            diff_ck = round(val_selected_ck - val_antigo_ck, 2)
+            cm2.metric(
+                f"Saldo Líquido Selecionado ({len(selected_ck_df)} de {len(edited_ck_df)})",
+                _format_brl(val_selected_ck),
+                delta=f"{'+' if diff_ck >= 0 else ''}{_format_brl(diff_ck)}" if abs(diff_ck) >= 0.01 else "Sem diferença",
+            )
+            if excluded_count > 0:
+                st.caption(f"🚫 {excluded_count} lançamento(s) desmarcado(s) não serão gravados no Google Sheets.")
+
+            confirm_ck_write = st.checkbox(
+                f"Confirmo gravar **{len(selected_ck_df)} lançamento(s)** selecionados diretamente na aba "
+                f"**{ck_meta['mes']}** ({ck_meta['range']})",
+                value=False,
+                key=f"ck_rec_confirm_{ck_meta['mes']}",
+            )
+
+            col_ck_send, col_ck_tsv = st.columns([2, 1])
+            with col_ck_send:
+                if st.button(
+                    f"📤 Enviar direto para o Google Sheets ({ck_meta['range']})",
+                    type="primary",
                     use_container_width=True,
-                    hide_index=True,
-                    disabled=["Data", "Lançamento", "Banco", "Valor", "_status"],
-                    column_config={
-                        "categoria": st.column_config.TextColumn("Categoria"),
-                        "Data": st.column_config.TextColumn("Data"),
-                        "Lançamento": st.column_config.TextColumn("Lançamento"),
-                        "Banco": st.column_config.TextColumn("Banco"),
-                        "Valor": st.column_config.NumberColumn("Valor (R$)", format="%.2f"),
-                        "_status": st.column_config.TextColumn("Status"),
-                    },
-                    key=f"ck_rec_editor_{ck_meta['mes']}",
-                )
-
-                confirm_ck_write = st.checkbox(
-                    f"Confirmo gravar **{len(edited_ck_df)} lançamento(s)** diretamente na aba "
-                    f"**{ck_meta['mes']}** ({ck_meta['range']})",
-                    value=False,
-                    key=f"ck_rec_confirm_{ck_meta['mes']}",
-                )
-
-                col_ck_send, col_ck_tsv = st.columns([2, 1])
-                with col_ck_send:
-                    if st.button(
-                        f"📤 Enviar direto para o Google Sheets ({ck_meta['range']})",
-                        type="primary",
-                        use_container_width=True,
-                        disabled=not confirm_ck_write,
-                        key="btn_ck_write_sheets",
-                    ):
-                        try:
-                            with st.spinner(f"Gravando em {ck_meta['mes']} ({ck_meta['range']})..."):
-                                write_res = invoice_client.write_sheets_checking_block(
-                                    ck_meta["mes"],
-                                    edited_ck_df,
-                                )
-                            st.success(
-                                f"✅ **{write_res.get('written_rows', len(edited_ck_df))} lançamento(s)** "
-                                f"gravados com sucesso na aba **{write_res.get('mes')}** ({write_res.get('range')})!"
+                    disabled=not confirm_ck_write,
+                    key="btn_ck_write_sheets",
+                ):
+                    try:
+                        with st.spinner(f"Gravando em {ck_meta['mes']} ({ck_meta['range']})..."):
+                            write_res = invoice_client.write_sheets_checking_block(
+                                ck_meta["mes"],
+                                selected_ck_df,
                             )
-                        except invoice_client.InvoiceClientError as write_err:
-                            st.error(str(write_err))
-                with col_ck_tsv:
-                    tsv_ck_out = reconciler.to_checking_sheets_tsv(edited_ck_df, include_header=False)
-                    with st.popover("📋 Copiar TSV", use_container_width=True):
-                        st.text_area("TSV para colar manualmente:", value=tsv_ck_out, height=180, key="ck_rec_tsv_area")
-
-            with tab_ck_disc:
-                if removidos_ck > 0 and not df_ck_disc.empty:
-                    st.dataframe(
-                        df_ck_disc[["categoria", "Data", "Lançamento", "Banco", "Valor", "_motivo"]],
-                        use_container_width=True,
-                        hide_index=True,
-                    )
-                else:
-                    st.success("Nenhum lançamento descartado — tudo do Sheets casou com o extrato.")
+                        st.success(
+                            f"✅ **{write_res.get('written_rows', len(selected_ck_df))} lançamento(s)** "
+                            f"gravados com sucesso na aba **{write_res.get('mes')}** ({write_res.get('range')})!"
+                        )
+                    except invoice_client.InvoiceClientError as write_err:
+                        st.error(str(write_err))
+            with col_ck_tsv:
+                tsv_ck_out = reconciler.to_checking_sheets_tsv(selected_ck_df, include_header=False)
+                with st.popover("📋 Copiar TSV", use_container_width=True):
+                    st.text_area("TSV para colar manualmente:", value=tsv_ck_out, height=180, key="ck_rec_tsv_area")
 
     # --- Visualização individual (Itaú / Bradesco) ---
     if itau_raw is not None or bradesco_raw is not None:

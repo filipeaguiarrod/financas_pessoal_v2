@@ -549,10 +549,13 @@ def reconcile_checking_transactions(
     df_extrato: pd.DataFrame,
     cutoff_date: Optional[date] = None,
     default_year: Optional[int] = None,
+    keep_sheets_only: bool = True,
 ) -> Tuple[pd.DataFrame, Dict[str, Any]]:
     """Reconcilia lançamentos de Conta Corrente (Itaú + Bradesco) com o bloco A4:E1000 do Google Sheets.
 
     Colunas de saída: ['categoria', 'Data', 'Lançamento', 'Banco', 'Valor', '_status']
+    Por padrão (`keep_sheets_only=True`), realiza união preservando lançamentos já existentes no Sheets
+    que não vieram na janela móvel do extrato atual (com status 'Mantido (Apenas no Sheets)').
     Suporta data de corte inicial (`cutoff_date`) e matching em 3 níveis:
       1. Exato: (data, valor, banco, lançamento normalizado)
       2. Prefixo/Contenção: mesmo (data, valor, banco) com uma descrição contida na outra
@@ -620,6 +623,34 @@ def reconcile_checking_transactions(
 
     if ext_work.empty:
         val_antigo = round(float(sheets_work['_val_num'].sum()), 2) if not sheets_work.empty else 0.0
+        if keep_sheets_only and not sheets_work.empty:
+            kept_rows = []
+            for _, s_row in sheets_work.iterrows():
+                s_cat = s_row['categoria']
+                kept_rows.append({
+                    'categoria': "" if pd.isna(s_cat) else str(s_cat).strip(),
+                    'Data': s_row['Data'],
+                    'Lançamento': "" if pd.isna(s_row['Lançamento']) else str(s_row['Lançamento']).strip(),
+                    'Banco': s_row['_bank_norm'],
+                    'Valor': s_row['_val_num'],
+                    '_status': 'Mantido (Apenas no Sheets)',
+                    '_date_obj': s_row['_date_obj'],
+                })
+            df_kept = pd.DataFrame(kept_rows)
+            df_kept['_sort_date'] = df_kept['_date_obj'].apply(lambda d: d.isoformat() if d else '9999-12-31')
+            df_kept = df_kept.sort_values(by=['_sort_date', 'Banco', 'Lançamento']).reset_index(drop=True)
+            df_kept = df_kept.drop(columns=['_sort_date', '_date_obj'], errors='ignore')
+            return df_kept, {
+                'total': len(df_kept), 'mantidos': 0, 'apenas_sheets': len(df_kept),
+                'preenchidos': 0, 'novos': 0,
+                'sem_categoria': int((df_kept['categoria'] == '').sum()),
+                'removidos': 0, 'valor_removido': 0.0,
+                'df_descartados': pd.DataFrame(columns=empty_disc_cols),
+                'valor_antigo': val_antigo, 'valor_extrato': 0.0, 'valor_novo': val_antigo,
+                'diff_valor': 0.0, 'diff_extrato': val_antigo, 'bate_com_extrato': True,
+                'filtrados_por_corte': filtrados_por_corte,
+            }
+
         df_disc = pd.DataFrame(columns=empty_disc_cols)
         if not sheets_work.empty:
             df_disc = pd.DataFrame({
@@ -631,7 +662,7 @@ def reconcile_checking_transactions(
                 '_motivo': 'Não encontrado no extrato (ou anterior à data de corte)',
             })
         return pd.DataFrame(columns=empty_result_cols), {
-            'total': 0, 'mantidos': 0, 'preenchidos': 0, 'novos': 0, 'sem_categoria': 0,
+            'total': 0, 'mantidos': 0, 'apenas_sheets': 0, 'preenchidos': 0, 'novos': 0, 'sem_categoria': 0,
             'removidos': len(df_disc),
             'valor_removido': round(float(df_disc['Valor'].sum()), 2) if not df_disc.empty else 0.0,
             'df_descartados': df_disc,
@@ -642,7 +673,7 @@ def reconcile_checking_transactions(
 
     matched_sheet_ids: set[int] = set()
     reconciled_rows = []
-    stats = {'mantidos': 0, 'preenchidos': 0, 'novos': 0, 'sem_categoria': 0}
+    stats = {'mantidos': 0, 'apenas_sheets': 0, 'preenchidos': 0, 'novos': 0, 'sem_categoria': 0}
 
     for _, e_row in ext_work.iterrows():
         matched_s = None
@@ -730,14 +761,30 @@ def reconcile_checking_transactions(
         for _, s_row in sheets_work.iterrows():
             if int(s_row['_row_id']) not in matched_sheet_ids:
                 s_cat = s_row['categoria']
-                disc_rows.append({
-                    'categoria': "" if pd.isna(s_cat) else str(s_cat).strip(),
-                    'Data': s_row['Data'],
-                    'Lançamento': "" if pd.isna(s_row['Lançamento']) else str(s_row['Lançamento']).strip(),
-                    'Banco': s_row['_bank_norm'],
-                    'Valor': s_row['_val_num'],
-                    '_motivo': 'Não encontrado no extrato (ou anterior à data de corte)',
-                })
+                cat_str = "" if pd.isna(s_cat) else str(s_cat).strip()
+                lanc_str = "" if pd.isna(s_row['Lançamento']) else str(s_row['Lançamento']).strip()
+                if keep_sheets_only:
+                    stats['apenas_sheets'] += 1
+                    if not cat_str:
+                        stats['sem_categoria'] += 1
+                    reconciled_rows.append({
+                        'categoria': cat_str,
+                        'Data': s_row['Data'],
+                        'Lançamento': lanc_str,
+                        'Banco': s_row['_bank_norm'],
+                        'Valor': s_row['_val_num'],
+                        '_status': 'Mantido (Apenas no Sheets)',
+                        '_date_obj': s_row['_date_obj'],
+                    })
+                else:
+                    disc_rows.append({
+                        'categoria': cat_str,
+                        'Data': s_row['Data'],
+                        'Lançamento': lanc_str,
+                        'Banco': s_row['_bank_norm'],
+                        'Valor': s_row['_val_num'],
+                        '_motivo': 'Não encontrado no extrato (ou anterior à data de corte)',
+                    })
 
     df_disc = pd.DataFrame(disc_rows) if disc_rows else pd.DataFrame(columns=empty_disc_cols)
     df_result = pd.DataFrame(reconciled_rows) if reconciled_rows else pd.DataFrame(columns=empty_result_cols)

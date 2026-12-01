@@ -33,7 +33,7 @@ Interface Streamlit para padronizar e processar extratos e faturas (CSV, XLS e P
     - **Bradesco (`GET /statements/bradesco/latest`):** baixa o extrato `.csv` mais recente do Google Drive (diferenciando-o automaticamente dos CSVs da XP na mesma pasta) e interrompe a leitura antes de `Lançamentos periódicos`.
 - **Consolidação automática, Classificação e Conciliação com Google Sheets (`A4:E1000`):**
   - Ao carregar Itaú e Bradesco, consolida ambos automaticamente removendo rendimentos automáticos, pagamentos de fatura (XP/Nubank) e transferências internas entre as duas contas.
-  - Permite definir uma **data de corte inicial** (ex.: `30/10` para incluir recebimentos de fim de mês na aba de `novembro`), lê o bloco atual `A4:E1000` via backend (`GET /sheets/checking-block`), preserva categorias já validadas (com matching robusto entre formatos desktop/celular), permite editar categorias inline e grava diretamente na aba do mês (`POST /sheets/checking-block`) com confirmação explícita ou via cópia TSV.
+  - Permite definir uma **data de corte inicial**, lê o bloco atual `A4:E1000` via backend (`GET /sheets/checking-block`), realiza **união preservando lançamentos já existentes no Sheets** (inclusive os que saíram da janela móvel do extrato), oferece **checkbox `Incluir` por linha** para filtrar manualmente o que vai para a planilha, permite editar categorias inline e grava diretamente na aba do mês (`POST /sheets/checking-block`) com confirmação explícita ou via cópia TSV.
 
 ### Módulo de Análise de Parcelas (`pages/installments.py`)
 Analisa as parcelas das faturas dos cartões (XP e Nubank), facilitando o acompanhamento de despesas parceladas:

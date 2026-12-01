@@ -275,3 +275,33 @@ def test_fetch_and_write_sheets_checking_block():
     sent_rows = mock_post.call_args.kwargs["json"]["rows"]
     assert len(sent_rows) == 3
     assert sent_rows[0][3] == "BRAD"
+
+
+def test_reconcile_checking_preserves_older_sheets_rows_outside_statement_window():
+    import datetime
+    import pandas as pd
+
+    df_sheets = pd.DataFrame([
+        {"categoria": "Recebimentos", "Data": "30/10/2026", "Lançamento": "Transf Saldo c/sal p/cc - Midway", "Banco": "BRAD", "Valor": 5025.57},
+        {"categoria": "Adicionais", "Data": "30/10/2026", "Lançamento": "Transf Saldo c/sal p/cc - Midway", "Banco": "BRAD", "Valor": 1456.85},
+    ])
+    # Extrato novo já não contém 30/10 (janela móvel de 30 dias em 01/12)
+    df_ext = pd.DataFrame([
+        {"data": "02/11/2026", "lançamento": "PIX ENVIADO - MERCADO", "ag./origem": "ITAU", "valor (R$)": "-120,00", "categoria": "Mercado"},
+    ])
+    df_rec, stats = reconciler.reconcile_checking_transactions(
+        df_sheets,
+        df_ext,
+        cutoff_date=datetime.date(2026, 11, 1),
+    )
+
+    assert len(df_rec) == 3
+    assert stats["apenas_sheets"] == 2
+    assert stats["novos"] == 1
+    assert stats["removidos"] == 0
+    assert list(df_rec["Data"]) == ["30/10/2026", "30/10/2026", "02/11/2026"]
+    assert list(df_rec["_status"]) == [
+        "Mantido (Apenas no Sheets)",
+        "Mantido (Apenas no Sheets)",
+        "Novo do Extrato",
+    ]
