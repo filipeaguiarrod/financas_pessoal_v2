@@ -141,7 +141,16 @@ with tab_etl:
 
             # Mês atual como sugestão padrão
             current_month_idx = datetime.datetime.now().month - 1
-            selected_month = st.selectbox("Mês de Competência", options=months, index=current_month_idx)
+            selected_month = st.selectbox(
+                "Aba / Mês de Competência",
+                options=months,
+                index=current_month_idx,
+                help="Escolha exatamente o mesmo nome da aba do Google Sheets que você acabou de consolidar.",
+            )
+            st.caption(
+                "💡 **Regra:** escolha o **mesmo nome da aba** consolidada no Sheets "
+                "(ex.: fechou a aba **`novembro`** → rode **`novembro`**)."
+            )
 
             block_options = {
                 "both": "Todos os blocos (Google Sheets + Postgres)",
@@ -176,6 +185,16 @@ with tab_etl:
                         st.error(f"Erro {etl_resp.status_code}: {etl_resp.text}")
                 except Exception as e:
                     st.error(f"Erro ao disparar ETL: {e}")
+
+        with st.expander("📖 Pontos importantes (Competência e Reprocessamento)", expanded=False):
+            st.markdown(
+                """
+- **Qual mês escolher:** sempre o **mesmo nome da aba** que você consolidou em `Gastos Banco_V19` (ex.: terminou **`novembro`** → rode **`novembro`**). Todos os lançamentos daquela aba recebem `dt_competencia = AAAA-MM-01`, mesmo que tenham data de compra/recebimento no mês anterior (como salário de `30/10` ou parcelas).
+- **Reprocessar o mesmo mês no PostgreSQL (`Apenas Banco de Dados Postgres`):** ✅ **Seguro (idempotente)** — o backend apaga os registros antigos daquela competência antes de gravar novamente, **sem duplicar**.
+- **Reprocessar o mesmo mês no Google Sheets (`Todos os blocos` ou `Apenas Google Sheets`):** ⚠️ **Duplica linhas** em `db_consumo_categorias`, pois faz append sobre o histórico existente. Se precisar corrigir/reprocessar um mês já carregado, use **`Apenas Banco de Dados Postgres`** (ou remova o mês duplicado manualmente no Sheets).
+- **Virada de ano:** ao rodar **`dezembro`** estando em janeiro, o ano da competência é ajustado automaticamente para o ano anterior (`(ano - 1)-12-01`).
+                """
+            )
 
     st.divider()
 
