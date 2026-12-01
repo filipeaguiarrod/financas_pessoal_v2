@@ -538,11 +538,27 @@ with st.expander("🏦 Conta Corrente", expanded=False):
                 key="checking_use_cutoff",
                 help="Mantém apenas lançamentos do extrato a partir da data selecionada.",
             )
+
+        # Sugere data de corte pela menor data já existente na aba do Sheets (ou 1º dia do mês da aba)
+        preview_cache = st.session_state.setdefault("checking_sheets_preview_cache", {})
+        if ck_month not in preview_cache:
+            try:
+                df_preview, _ = invoice_client.fetch_sheets_checking_block(ck_month)
+                preview_cache[ck_month] = df_preview
+            except Exception:
+                preview_cache[ck_month] = pd.DataFrame()
+
+        if st.session_state.get("checking_cutoff_month") != ck_month:
+            st.session_state["checking_cutoff_date"] = reconciler.infer_checking_cutoff_date(
+                preview_cache.get(ck_month),
+                ck_month,
+                reference_year=now_dt.year,
+            )
+            st.session_state["checking_cutoff_month"] = ck_month
+
         with col_ck_cut_dt:
-            default_cutoff = datetime.date(now_dt.year, now_dt.month, 1)
             cutoff_date = st.date_input(
                 "A partir de",
-                value=default_cutoff,
                 format="DD/MM/YYYY",
                 disabled=not use_cutoff,
                 key="checking_cutoff_date",
@@ -557,6 +573,7 @@ with st.expander("🏦 Conta Corrente", expanded=False):
             try:
                 with st.spinner(f"Lendo aba '{ck_month}' ({default_checking_range}) no Google Sheets e conciliando..."):
                     df_sheets_ck, sheets_ck_meta = invoice_client.fetch_sheets_checking_block(ck_month)
+                    preview_cache[ck_month] = df_sheets_ck
                     if active_checking_classified and "categoria" in active_checking_df.columns:
                         df_ext_cls = active_checking_df.copy()
                     else:

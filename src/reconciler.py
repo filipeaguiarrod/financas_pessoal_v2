@@ -10,6 +10,12 @@ MONTH_MAP_PT = {
     'jul': 7, 'ago': 8, 'set': 9, 'out': 10, 'nov': 11, 'dez': 12
 }
 
+FULL_MONTH_MAP_PT = {
+    'janeiro': 1, 'fevereiro': 2, 'março': 3, 'marco': 3, 'abril': 4,
+    'maio': 5, 'junho': 6, 'julho': 7, 'agosto': 8,
+    'setembro': 9, 'outubro': 10, 'novembro': 11, 'dezembro': 12,
+}
+
 
 def normalize_establishment(text: Any) -> str:
     """Normaliza o nome do estabelecimento para comparação."""
@@ -828,3 +834,28 @@ def to_checking_sheets_tsv(df: pd.DataFrame, include_header: bool = False) -> st
         lambda x: f"{x:.2f}".replace('.', ',') if isinstance(x, (int, float)) else str(x)
     )
     return out_df.to_csv(sep='\t', index=False, header=include_header, lineterminator='\n')
+
+
+def infer_checking_cutoff_date(
+    df_sheets: Optional[pd.DataFrame],
+    mes: str,
+    reference_year: Optional[int] = None,
+) -> date:
+    """Sugere a data de corte inicial com base na aba selecionada do Google Sheets.
+
+    1. Se a aba já possui lançamentos com data válida, retorna a menor data existente nela.
+    2. Caso contrário, retorna o 1º dia do mês correspondente ao nome da aba (`mes`).
+    """
+    year = reference_year or datetime.now().year
+    if df_sheets is not None and not df_sheets.empty and 'Data' in df_sheets.columns:
+        parsed_dates = [
+            parse_date(val, default_year=year)[0]
+            for val in df_sheets['Data']
+        ]
+        valid_dates = [d for d in parsed_dates if d is not None]
+        if valid_dates:
+            return min(valid_dates)
+
+    norm_mes = (mes or '').strip().lower()
+    month_num = FULL_MONTH_MAP_PT.get(norm_mes, datetime.now().month)
+    return date(year, month_num, 1)

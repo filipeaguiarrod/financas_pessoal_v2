@@ -305,3 +305,16 @@ def test_reconcile_checking_preserves_older_sheets_rows_outside_statement_window
         "Mantido (Apenas no Sheets)",
         "Novo do Extrato",
     ]
+
+
+def test_infer_checking_cutoff_date_uses_sheets_min_date_or_tab_month():
+    import datetime
+    import pandas as pd
+
+    df_sheets = pd.DataFrame([
+        {"Data": "05/11/2026"},
+        {"Data": "30/10/2026"},
+    ])
+    assert reconciler.infer_checking_cutoff_date(df_sheets, "novembro", reference_year=2026) == datetime.date(2026, 10, 30)
+    assert reconciler.infer_checking_cutoff_date(pd.DataFrame(), "novembro", reference_year=2026) == datetime.date(2026, 11, 1)
+    assert reconciler.infer_checking_cutoff_date(pd.DataFrame(), "março", reference_year=2026) == datetime.date(2026, 3, 1)
