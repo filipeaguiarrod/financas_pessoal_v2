@@ -130,9 +130,9 @@ with st.expander("💳 Cartão de Crédito", expanded=False):
 
             col_t1, col_t2, col_t3 = st.columns(3)
             with col_t1:
-                classify = st.toggle("*Classificar transações ?*", value=False, key='cc_classifier')
+                classify = st.toggle("*Classificar transações ?*", value=True, key='cc_classifier')
             with col_t2:
-                enrich_ecommerce = st.toggle("*Enriquecer ecommerce ?*", value=False, key='cc_enrich_ecommerce')
+                enrich_ecommerce = st.toggle("*Enriquecer ecommerce ?*", value=True, key='cc_enrich_ecommerce')
             with col_t3:
                 show_installments = False
                 if invoice.has_installments:
@@ -485,7 +485,7 @@ with st.expander("🏦 Conta Corrente", expanded=False):
             merged = checking_account.consolidate_checking_accounts(itau_raw, bradesco_raw)
             active_checking_df = merged.copy()
 
-            if st.toggle("*Classificar transações consolidadas ?*", value=False, key='consolidated_classifier'):
+            if st.toggle("*Classificar transações consolidadas ?*", value=True, key='consolidated_classifier'):
                 merged_class = checking_account.classify_checking_account(merged)
                 merged_class['valor (R$)'] = merged_class['valor (R$)'].map(lambda x: f"{x:.2f}".replace('.', ','))
                 classification_legend(show_modelo=False)
@@ -701,7 +701,7 @@ with st.expander("🏦 Conta Corrente", expanded=False):
 
         if itau_raw is not None:
             with tabs[tab_idx]:
-                if st.toggle("*Classificar transações Itaú ?*", value=False, key='itau_classifier'):
+                if st.toggle("*Classificar transações Itaú ?*", value=True, key='itau_classifier'):
                     itau_cls = checking_account.classify_checking_account(itau_raw)
                     itau_cls['valor (R$)'] = itau_cls['valor (R$)'].map(lambda x: f"{x:.2f}".replace('.', ','))
                     classification_legend(show_modelo=False)
@@ -712,7 +712,7 @@ with st.expander("🏦 Conta Corrente", expanded=False):
 
         if bradesco_raw is not None:
             with tabs[tab_idx]:
-                if st.toggle("*Classificar transações Bradesco ?*", value=False, key='bradesco_classifier'):
+                if st.toggle("*Classificar transações Bradesco ?*", value=True, key='bradesco_classifier'):
                     brad_cls = checking_account.classify_checking_account(bradesco_raw)
                     brad_cls['valor (R$)'] = brad_cls['valor (R$)'].map(lambda x: f"{x:.2f}".replace('.', ','))
                     classification_legend(show_modelo=False)
