@@ -267,3 +267,33 @@ def test_multi_origin_enrichment_and_short_prefixes():
     assert enriched.loc[0, "Estabelecimento"] == "AMZ - Cabo USB-C Anker"
     assert enriched.loc[1, "Estabelecimento"] == "Shopee - Modulo Regulador LM317"
     assert enriched.loc[2, "Estabelecimento"] == "MELI - Broca 10mm"
+
+
+def test_nubank_subsequent_installment_matches_across_billing_cycle_shift():
+    """Parcela 2/2 datada no fechamento da fatura (25/11) deve casar com compra de 09/11."""
+    orders_df = pd.DataFrame([
+        {
+            "data": datetime.date(2026, 11, 9),
+            "origem": "Amazon",
+            "pedido_id": "701-4252700-0123455",
+            "descricao": "G-Tech BSP11, Aparelho de Pressão",
+            "valor": 84.98,
+        },
+    ])
+    invoice_df = pd.DataFrame([
+        {"categoria": None, "_source": None, "Data": "2026-11-25", "Estabelecimento": "Amazon", "Valor": 42.49},
+    ])
+    raw_df = pd.DataFrame([
+        {"date": "2026-11-25", "title": "Amazon - Parcela 2/2", "amount": "42,49"},
+    ])
+
+    enriched, ambig = enrich_amazon_transactions(
+        invoice_df,
+        orders_df,
+        raw_df=raw_df,
+        classify_fn=_fake_classifier,
+    )
+
+    assert not ambig
+    assert enriched.loc[0, "match_status"] == "matched"
+    assert enriched.loc[0, "Estabelecimento"] == "AMZ - G-Tech BSP11, Aparelho de Pressão"

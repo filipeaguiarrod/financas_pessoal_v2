@@ -283,12 +283,25 @@ def find_amazon_candidates(
     # 2) Se for parcela X/Y com X > 1, busca deslocando (X - 1) meses para trás
     if info and info[0] > 1 and not is_refund:
         shifted_date = inv_date - relativedelta(months=info[0] - 1)
+        installment_target = [(round(abs_val * info[1], 2), float(installment_tolerance))]
+        # 2a) Janela curta (bancos que preservam o dia original da compra)
         candidates = _search_in_window(
             shifted_date,
-            [(round(abs_val * info[1], 2), float(installment_tolerance))],
+            installment_target,
             amazon_orders,
             days_before,
             days_after,
+        )
+        if candidates:
+            return candidates
+        # 2b) Fallback de ciclo de fatura (±31 dias): bancos como Nubank datam parcelas 2+
+        # no dia do fechamento da fatura, podendo diferir até ~1 ciclo da compra original
+        candidates = _search_in_window(
+            shifted_date,
+            installment_target,
+            amazon_orders,
+            max(days_before, 31),
+            max(days_after, 31),
         )
         if candidates:
             return candidates

@@ -143,7 +143,7 @@ with st.expander("💳 Cartão de Crédito", expanded=False):
 
             if enrich_ecommerce:
                 psql = postgres.PostgresUploader()
-                orders_df = psql.get_ecommerce_orders(days=120)
+                orders_df = psql.get_ecommerce_orders(days=365)
                 cfg = psql.get_ecommerce_matching_config()
                 no_reclass = (lambda d: pd.DataFrame({"categoria": [None] * len(d), "_source": [None] * len(d)}))
                 enriched_df, ambiguous_map = ecommerce_enrichment.enrich_amazon_transactions(
