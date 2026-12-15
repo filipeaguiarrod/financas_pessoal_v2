@@ -391,7 +391,7 @@ with st.expander("🏦 Conta Corrente", expanded=False):
             use_container_width=True,
             key="btn_fetch_checking_both",
         ):
-            with st.spinner("Buscando extratos Itaú (PDF) e Bradesco (CSV) no Google Drive..."):
+            with st.spinner("Buscando extratos Itaú (PDF) e Bradesco (PDF/CSV) no Google Drive..."):
                 try:
                     st.session_state["checking_remote_itau"] = invoice_client.fetch_latest_statement("itau")
                 except invoice_client.InvoiceClientError as fetch_err:
@@ -410,7 +410,7 @@ with st.expander("🏦 Conta Corrente", expanded=False):
     with col_cc_brad:
         if st.button("📥 Só Bradesco", use_container_width=True, key="btn_fetch_checking_bradesco"):
             try:
-                with st.spinner("Buscando extrato Bradesco (CSV) no Google Drive..."):
+                with st.spinner("Buscando extrato Bradesco (PDF/CSV) no Google Drive..."):
                     st.session_state["checking_remote_bradesco"] = invoice_client.fetch_latest_statement("bradesco")
             except invoice_client.InvoiceClientError as fetch_err:
                 st.error(str(fetch_err))
@@ -446,8 +446,8 @@ with st.expander("🏦 Conta Corrente", expanded=False):
         )
     with col_up_brad:
         bradesco_upload = st.file_uploader(
-            "Upload manual Bradesco (.csv)",
-            type=["csv"],
+            "Upload manual Bradesco (.pdf ou .csv)",
+            type=["pdf", "csv"],
             key="checking_bradesco_uploader",
         )
 

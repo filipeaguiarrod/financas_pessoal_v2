@@ -305,15 +305,227 @@ def classify_checking_account(df, cat_col='lançamento', numeric_col='valor (R$)
     return df[['categoria', '_source'] + other_cols]
 
 
-def transform_bradesco(bradesco_file) -> pd.DataFrame:
-    """Lê o CSV do Bradesco e retorna DataFrame com lançamentos limpos no mesmo formato do Itaú.
+_BRADESCO_SUJEIRAS = {
+    'SALDO ANTERIOR', 'TOTAL DO DIA', 'TOTAL', 'SALDO INVEST FACIL',
+    'ULTIMOS LANCAMENTOS', 'RENT.INV.FACIL', 'RENTAB.INVEST',
+}
+
+
+def _is_bradesco_sujeira(text: str) -> bool:
+    upper = _ascii_upper(text)
+    if not upper:
+        return True
+    if any(s in upper for s in _BRADESCO_SUJEIRAS):
+        return True
+    if 'RENTAB.INVEST FACILCRED' in upper:
+        return True
+    if 'PAG BOLETO BANCO XP' in upper:
+        return True
+    if 'PIX QRS NU PAGAMENT' in upper:
+        return True
+    return False
+
+
+def _clean_bradesco_val(val_str) -> float:
+    if val_str is None:
+        return 0.0
+    s = str(val_str).replace('"', '').replace('R$', '').replace('\xa0', '').strip()
+    if not s:
+        return 0.0
+    s = s.replace('.', '').replace(',', '.')
+    try:
+        return float(s)
+    except ValueError:
+        return 0.0
+
+
+def _normalize_bradesco_date(date_str: str) -> str:
+    parts = date_str.strip().split('/')
+    if len(parts) == 3 and len(parts[2]) == 2:
+        return f"{parts[0]}/{parts[1]}/20{parts[2]}"
+    return date_str.strip()
+
+
+def transform_bradesco_pdf(pdf_file) -> pd.DataFrame:
+    """Lê o PDF de extrato Bradesco Celular preservando o descritivo completo (multi-linha) de Histórico.
 
     Saída:
-        data        (str) data do lançamento (DD/MM/AAAA)
-        lançamento  (str) descrição
-        ag./origem  (str) documento/origem
-        valor (R$)  (str) valor formatado com vírgula
+        data        (str) DD/MM/AAAA (com forward-fill para lançamentos do mesmo dia)
+        lançamento  (str) descrição completa (ex: 'PAGTO ELETRON COBRANCA LELLO')
+        ag./origem  (str) 'BRAD'
+        valor (R$)  (str) valor formatado com vírgula (débitos negativos, créditos positivos)
     """
+    import pdfplumber
+
+    if hasattr(pdf_file, "seek"):
+        pdf_file.seek(0)
+
+    date_re = re.compile(r"^\d{2}/\d{2}/\d{2,4}$")
+    parsed_rows: list[dict[str, str | float]] = []
+    current_date = ""
+
+    with pdfplumber.open(pdf_file) as pdf:
+        # Camada 1: extração por tabela (bordas horizontais nativas do PDF Bradesco Celular)
+        table_extracted = False
+        for page in pdf.pages:
+            tables = page.extract_tables() or []
+            for table in tables:
+                if not table:
+                    continue
+                for raw_row in table:
+                    if not raw_row:
+                        continue
+                    cells = [" ".join(str(c or "").split()).strip() for c in raw_row]
+                    if not any(cells):
+                        continue
+
+                    joined_norm = _normalize_heading(" ".join(cells))
+                    if joined_norm.startswith("data historico"):
+                        table_extracted = True
+                        continue
+                    if joined_norm.startswith("total ") or (cells[0] and _normalize_heading(cells[0]) == "total"):
+                        continue
+                    if joined_norm.startswith("lancamentos futuros") or joined_norm.startswith("lancamentos periodicos"):
+                        break
+
+                    if len(cells) < 5:
+                        continue
+
+                    date_cell = cells[0]
+                    hist_cell = cells[1]
+                    credito_cell = cells[3] if len(cells) > 3 else ""
+                    debito_cell = cells[4] if len(cells) > 4 else ""
+
+                    if date_re.match(date_cell):
+                        current_date = _normalize_bradesco_date(date_cell)
+
+                    if not current_date or not hist_cell:
+                        continue
+
+                    if _is_bradesco_sujeira(hist_cell):
+                        continue
+
+                    credito = _clean_bradesco_val(credito_cell)
+                    debito = _clean_bradesco_val(debito_cell)
+                    if debito > 0:
+                        debito = -debito
+                    if credito == 0.0 and debito == 0.0:
+                        continue
+
+                    val = credito if credito != 0.0 else debito
+                    table_extracted = True
+                    parsed_rows.append({
+                        "data": current_date,
+                        "lançamento": hist_cell,
+                        "ag./origem": "BRAD",
+                        "valor (R$)": f"{val:.2f}".replace(".", ","),
+                    })
+
+        # Camada 2 (Fallback): extração por coordenadas de palavras quando o PDF não possui bordas de tabela
+        if not table_extracted and not parsed_rows:
+            col_bounds = {
+                "hist": 90.0,
+                "docto": 285.0,
+                "credito": 355.0,
+                "debito": 430.0,
+                "saldo": 500.0,
+            }
+            in_table = False
+            pending_hist: list[str] = []
+            last_row_ref: dict[str, str | float] | None = None
+
+            for page in pdf.pages:
+                words = page.extract_words(keep_blank_chars=False, use_text_flow=False) or []
+                lines_by_y: dict[float, list[dict]] = {}
+                for w in words:
+                    y = round(float(w["top"]), 1)
+                    matched_y = next((ky for ky in lines_by_y if abs(ky - y) <= 2.5), None)
+                    if matched_y is None:
+                        lines_by_y[y] = []
+                        matched_y = y
+                    lines_by_y[matched_y].append(w)
+
+                for y in sorted(lines_by_y):
+                    row_words = sorted(lines_by_y[y], key=lambda item: float(item["x0"]))
+                    full_norm = _normalize_heading(" ".join(w["text"] for w in row_words))
+
+                    if full_norm.startswith("data historico"):
+                        in_table = True
+                        for w in row_words:
+                            wt = _normalize_heading(w["text"])
+                            x0 = float(w["x0"])
+                            if wt == "historico":
+                                col_bounds["hist"] = x0 - 5.0
+                            elif wt.startswith("docto"):
+                                col_bounds["docto"] = x0 - 10.0
+                            elif wt == "credito":
+                                col_bounds["credito"] = x0 - 15.0
+                            elif wt == "debito":
+                                col_bounds["debito"] = x0 - 15.0
+                            elif wt == "saldo":
+                                col_bounds["saldo"] = x0 - 15.0
+                        continue
+
+                    if not in_table:
+                        continue
+                    if full_norm.startswith("total ") or full_norm == "total":
+                        in_table = False
+                        continue
+
+                    date_p, hist_p, cred_p, deb_p = [], [], [], []
+                    for w in row_words:
+                        x0 = float(w["x0"])
+                        txt = w["text"]
+                        if x0 < col_bounds["hist"]:
+                            date_p.append(txt)
+                        elif x0 < col_bounds["docto"]:
+                            hist_p.append(txt)
+                        elif x0 < col_bounds["credito"]:
+                            continue
+                        elif x0 < col_bounds["debito"]:
+                            cred_p.append(txt)
+                        elif x0 < col_bounds["saldo"]:
+                            deb_p.append(txt)
+
+                    d_str = " ".join(date_p).strip()
+                    h_str = " ".join(hist_p).strip()
+                    c_val = _clean_bradesco_val(" ".join(cred_p))
+                    d_val = _clean_bradesco_val(" ".join(deb_p))
+                    if d_val > 0:
+                        d_val = -d_val
+
+                    if date_re.match(d_str):
+                        current_date = _normalize_bradesco_date(d_str)
+
+                    has_money = (c_val != 0.0 or d_val != 0.0)
+                    if has_money:
+                        if h_str:
+                            pending_hist.append(h_str)
+                        full_hist = " ".join(pending_hist).strip()
+                        pending_hist = []
+                        if current_date and full_hist and not _is_bradesco_sujeira(full_hist):
+                            val = c_val if c_val != 0.0 else d_val
+                            row_obj = {
+                                "data": current_date,
+                                "lançamento": full_hist,
+                                "ag./origem": "BRAD",
+                                "valor (R$)": f"{val:.2f}".replace(".", ","),
+                            }
+                            parsed_rows.append(row_obj)
+                            last_row_ref = row_obj
+                        else:
+                            last_row_ref = None
+                    elif h_str:
+                        pending_hist.append(h_str)
+
+    if not parsed_rows:
+        return pd.DataFrame(columns=['data', 'lançamento', 'ag./origem', 'valor (R$)'])
+
+    return pd.DataFrame(parsed_rows, columns=['data', 'lançamento', 'ag./origem', 'valor (R$)'])
+
+
+def _transform_bradesco_csv(bradesco_file) -> pd.DataFrame:
+    """Lê o CSV do Bradesco e retorna DataFrame com lançamentos limpos no mesmo formato do Itaú."""
     import re
 
     # Lê o conteúdo do arquivo
@@ -444,6 +656,13 @@ def transform_bradesco(bradesco_file) -> pd.DataFrame:
     df['ag./origem'] = 'BRAD'
 
     return df[['data', 'lançamento', 'ag./origem', 'valor (R$)']]
+
+
+def transform_bradesco(bradesco_file) -> pd.DataFrame:
+    """Lê o extrato do Bradesco (.pdf Bradesco Celular ou .csv) e retorna DataFrame padronizado."""
+    if _is_pdf_file(bradesco_file):
+        return transform_bradesco_pdf(bradesco_file)
+    return _transform_bradesco_csv(bradesco_file)
 
 
 def consolidate_checking_accounts(itau_df: pd.DataFrame, bradesco_df: pd.DataFrame) -> pd.DataFrame:

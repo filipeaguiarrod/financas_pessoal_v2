@@ -136,22 +136,16 @@ def fetch_latest_statement(
         )
 
     data = resp.json()
-    if normalized_bank == "itau":
-        pdf_b64 = data.get("pdf_base64")
-        if not pdf_b64:
-            raise InvoiceClientError(
-                "O backend retornou uma resposta vazia para o extrato PDF do Itaú."
-            )
-        raw_bytes = base64.b64decode(pdf_b64)
-        default_filename = "itau_extrato.pdf"
+    if data.get("pdf_base64"):
+        raw_bytes = base64.b64decode(data["pdf_base64"])
+        default_filename = f"{normalized_bank}_extrato.pdf"
+    elif data.get("csv_content"):
+        raw_bytes = data["csv_content"].encode("utf-8")
+        default_filename = f"{normalized_bank}_extrato.csv"
     else:
-        csv_content = data.get("csv_content")
-        if not csv_content:
-            raise InvoiceClientError(
-                "O backend retornou uma resposta vazia para o extrato CSV do Bradesco."
-            )
-        raw_bytes = csv_content.encode("utf-8")
-        default_filename = "bradesco_extrato.csv"
+        raise InvoiceClientError(
+            f"O backend retornou uma resposta vazia para o extrato {normalized_bank.upper()}."
+        )
 
     return RemoteInvoice(
         bank=str(data.get("bank") or normalized_bank),

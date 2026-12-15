@@ -124,3 +124,37 @@ def test_transform_bradesco_stops_before_lancamentos_periodicos():
     assert df.iloc[0]["valor (R$)"] == "-2350,00"
     assert df.iloc[1]["lançamento"] == "TRANSF SALDO C/SAL P/CC"
     assert df.iloc[1]["valor (R$)"] == "8221,50"
+
+
+def test_transform_bradesco_pdf_extracts_full_multiline_description_and_forward_fills_dates():
+    mock_pdf = MagicMock()
+    page = MagicMock()
+    page.extract_tables.return_value = [[
+        ["Data", "Histórico", "Docto.", "Crédito (R$)", "Débito (R$)", "Saldo (R$)"],
+        ["07/12/2026", "RENTAB.INVEST FACILCRED*", "0000002", "0,16", "", "3.950,02"],
+        ["", "PAGTO ELETRON COBRANCA\nLELLO", "0000021", "", "908,91", "3.041,11"],
+        ["", "PIX ENVIADO\nDES: FLAVIO AUGUSTO COELHO 05/12", "0630227", "", "2.350,00", "691,11"],
+        ["15/12/2026", "TRANSF SALDO C/SAL P/CC\nMIDWAY S/A CREDITO FINANCIAMENTO", "1502374", "7.125,30", "", "7.816,41"],
+        ["", "TRANSF SALDO C/SAL P/CC\nMIDWAY S/A CREDITO FINANCIAMENTO", "1502374", "2.669,06", "", "10.485,47"],
+        ["Total", "", "", "9.794,52", "3.258,91", "10.485,47"],
+    ]]
+    mock_pdf.pages = [page]
+    mock_pdf.__enter__.return_value = mock_pdf
+    mock_pdf.__exit__.return_value = False
+
+    fake_buf = io.BytesIO(b"%PDF-1.4 fake bradesco")
+    fake_buf.name = "bradesco.pdf"
+
+    with patch("pdfplumber.open", return_value=mock_pdf):
+        df = checking_account.transform_bradesco(fake_buf)
+
+    assert len(df) == 4
+    assert list(df["ag./origem"]) == ["BRAD", "BRAD", "BRAD", "BRAD"]
+    assert list(df["data"]) == ["07/12/2026", "07/12/2026", "15/12/2026", "15/12/2026"]
+    assert df.iloc[0]["lançamento"] == "PAGTO ELETRON COBRANCA LELLO"
+    assert df.iloc[0]["valor (R$)"] == "-908,91"
+    assert df.iloc[1]["lançamento"] == "PIX ENVIADO DES: FLAVIO AUGUSTO COELHO 05/12"
+    assert df.iloc[1]["valor (R$)"] == "-2350,00"
+    assert df.iloc[2]["lançamento"] == "TRANSF SALDO C/SAL P/CC MIDWAY S/A CREDITO FINANCIAMENTO"
+    assert df.iloc[2]["valor (R$)"] == "7125,30"
+    assert df.iloc[3]["valor (R$)"] == "2669,06"
