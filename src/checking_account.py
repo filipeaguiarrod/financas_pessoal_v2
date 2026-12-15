@@ -413,7 +413,6 @@ def transform_bradesco_pdf(pdf_file) -> pd.DataFrame:
                         continue
 
                     val = credito if credito != 0.0 else debito
-                    table_extracted = True
                     parsed_rows.append({
                         "data": current_date,
                         "lançamento": hist_cell,
@@ -421,18 +420,16 @@ def transform_bradesco_pdf(pdf_file) -> pd.DataFrame:
                         "valor (R$)": f"{val:.2f}".replace(".", ","),
                     })
 
-        # Camada 2 (Fallback): extração por coordenadas de palavras quando o PDF não possui bordas de tabela
-        if not table_extracted and not parsed_rows:
+        # Camada 2: extração por clusters verticais de palavras (layout nativo Bradesco Celular)
+        if not parsed_rows:
             col_bounds = {
-                "hist": 90.0,
-                "docto": 285.0,
-                "credito": 355.0,
-                "debito": 430.0,
-                "saldo": 500.0,
+                "hist": 95.0,
+                "docto": 290.0,
+                "credito": 365.0,
+                "debito": 440.0,
+                "saldo": 505.0,
             }
             in_table = False
-            pending_hist: list[str] = []
-            last_row_ref: dict[str, str | float] | None = None
 
             for page in pdf.pages:
                 words = page.extract_words(keep_blank_chars=False, use_text_flow=False) or []
@@ -445,6 +442,8 @@ def transform_bradesco_pdf(pdf_file) -> pd.DataFrame:
                         matched_y = y
                     lines_by_y[matched_y].append(w)
 
+                # Coleta linhas dentro da tabela e agrupa em clusters verticais (Δy <= 12pt = mesma transação)
+                table_lines: list[tuple[float, list[dict]]] = []
                 for y in sorted(lines_by_y):
                     row_words = sorted(lines_by_y[y], key=lambda item: float(item["x0"]))
                     full_norm = _normalize_heading(" ".join(w["text"] for w in row_words))
@@ -471,52 +470,59 @@ def transform_bradesco_pdf(pdf_file) -> pd.DataFrame:
                     if full_norm.startswith("total ") or full_norm == "total":
                         in_table = False
                         continue
+                    if full_norm.startswith("lancamentos futuros") or full_norm.startswith("lancamentos periodicos"):
+                        in_table = False
+                        continue
 
+                    table_lines.append((y, row_words))
+
+                # Agrupa linhas próximas (Δy <= 12pt) no mesmo bloco de lançamento
+                clusters: list[list[tuple[float, list[dict]]]] = []
+                for y, row_words in table_lines:
+                    if not clusters or (y - clusters[-1][-1][0]) > 12.0:
+                        clusters.append([(y, row_words)])
+                    else:
+                        clusters[-1].append((y, row_words))
+
+                for cluster in clusters:
                     date_p, hist_p, cred_p, deb_p = [], [], [], []
-                    for w in row_words:
-                        x0 = float(w["x0"])
-                        txt = w["text"]
-                        if x0 < col_bounds["hist"]:
-                            date_p.append(txt)
-                        elif x0 < col_bounds["docto"]:
-                            hist_p.append(txt)
-                        elif x0 < col_bounds["credito"]:
-                            continue
-                        elif x0 < col_bounds["debito"]:
-                            cred_p.append(txt)
-                        elif x0 < col_bounds["saldo"]:
-                            deb_p.append(txt)
+                    for _, row_words in cluster:
+                        for w in row_words:
+                            x0 = float(w["x0"])
+                            txt = w["text"]
+                            if x0 < col_bounds["hist"]:
+                                date_p.append(txt)
+                            elif x0 < col_bounds["docto"]:
+                                hist_p.append(txt)
+                            elif x0 < col_bounds["credito"]:
+                                continue
+                            elif x0 < col_bounds["debito"]:
+                                cred_p.append(txt)
+                            elif x0 < col_bounds["saldo"]:
+                                deb_p.append(txt)
 
                     d_str = " ".join(date_p).strip()
-                    h_str = " ".join(hist_p).strip()
+                    if date_re.match(d_str):
+                        current_date = _normalize_bradesco_date(d_str)
+
+                    full_hist = " ".join(hist_p).strip()
                     c_val = _clean_bradesco_val(" ".join(cred_p))
                     d_val = _clean_bradesco_val(" ".join(deb_p))
                     if d_val > 0:
                         d_val = -d_val
 
-                    if date_re.match(d_str):
-                        current_date = _normalize_bradesco_date(d_str)
+                    if not current_date or not full_hist or _is_bradesco_sujeira(full_hist):
+                        continue
+                    if c_val == 0.0 and d_val == 0.0:
+                        continue
 
-                    has_money = (c_val != 0.0 or d_val != 0.0)
-                    if has_money:
-                        if h_str:
-                            pending_hist.append(h_str)
-                        full_hist = " ".join(pending_hist).strip()
-                        pending_hist = []
-                        if current_date and full_hist and not _is_bradesco_sujeira(full_hist):
-                            val = c_val if c_val != 0.0 else d_val
-                            row_obj = {
-                                "data": current_date,
-                                "lançamento": full_hist,
-                                "ag./origem": "BRAD",
-                                "valor (R$)": f"{val:.2f}".replace(".", ","),
-                            }
-                            parsed_rows.append(row_obj)
-                            last_row_ref = row_obj
-                        else:
-                            last_row_ref = None
-                    elif h_str:
-                        pending_hist.append(h_str)
+                    val = c_val if c_val != 0.0 else d_val
+                    parsed_rows.append({
+                        "data": current_date,
+                        "lançamento": full_hist,
+                        "ag./origem": "BRAD",
+                        "valor (R$)": f"{val:.2f}".replace(".", ","),
+                    })
 
     if not parsed_rows:
         return pd.DataFrame(columns=['data', 'lançamento', 'ag./origem', 'valor (R$)'])
