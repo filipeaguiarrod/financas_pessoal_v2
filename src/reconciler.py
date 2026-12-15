@@ -550,12 +550,29 @@ def to_sheets_tsv(df: pd.DataFrame, include_header: bool = False) -> str:
     return tsv_data
 
 
+def build_checking_tx_signature(
+    data_val: Any,
+    banco: Any,
+    valor: Any,
+    lancamento: Any,
+    default_year: Optional[int] = None,
+) -> str:
+    """Gera uma assinatura determinística para identificar uma transação de conta corrente."""
+    d_obj, d_str = parse_date(data_val, default_year=default_year)
+    date_part = d_obj.isoformat() if d_obj else str(d_str or "").strip()
+    bank_part = "" if banco is None or pd.isna(banco) else str(banco).strip().upper()
+    val_part = f"{parse_amount(valor):.2f}"
+    desc_part = normalize_establishment(lancamento)
+    return f"{date_part}|{bank_part}|{val_part}|{desc_part}"
+
+
 def reconcile_checking_transactions(
     df_sheets: pd.DataFrame,
     df_extrato: pd.DataFrame,
     cutoff_date: Optional[date] = None,
     default_year: Optional[int] = None,
     keep_sheets_only: bool = True,
+    ignored_signatures: Optional[set[str]] = None,
 ) -> Tuple[pd.DataFrame, Dict[str, Any]]:
     """Reconcilia lançamentos de Conta Corrente (Itaú + Bradesco) com o bloco A4:E1000 do Google Sheets.
 
@@ -567,8 +584,9 @@ def reconcile_checking_transactions(
       2. Prefixo/Contenção: mesmo (data, valor, banco) com uma descrição contida na outra
       3. Fallback: mesmo (data, valor, banco) exato no mesmo dia
     """
-    empty_result_cols = ['categoria', 'Data', 'Lançamento', 'Banco', 'Valor', '_status']
+    empty_result_cols = ['categoria', 'Data', 'Lançamento', 'Banco', 'Valor', '_status', '_incluir']
     empty_disc_cols = ['categoria', 'Data', 'Lançamento', 'Banco', 'Valor', '_motivo']
+    ignored_set = set(ignored_signatures or ())
 
     def _standardize_checking_df(df: Optional[pd.DataFrame]) -> pd.DataFrame:
         if df is None or df.empty:
@@ -640,6 +658,7 @@ def reconcile_checking_transactions(
                     'Banco': s_row['_bank_norm'],
                     'Valor': s_row['_val_num'],
                     '_status': 'Mantido (Apenas no Sheets)',
+                    '_incluir': True,
                     '_date_obj': s_row['_date_obj'],
                 })
             df_kept = pd.DataFrame(kept_rows)
@@ -679,7 +698,7 @@ def reconcile_checking_transactions(
 
     matched_sheet_ids: set[int] = set()
     reconciled_rows = []
-    stats = {'mantidos': 0, 'apenas_sheets': 0, 'preenchidos': 0, 'novos': 0, 'sem_categoria': 0}
+    stats = {'mantidos': 0, 'apenas_sheets': 0, 'preenchidos': 0, 'novos': 0, 'ignorados': 0, 'sem_categoria': 0}
 
     for _, e_row in ext_work.iterrows():
         matched_s = None
@@ -743,22 +762,38 @@ def reconcile_checking_transactions(
                 'Banco': e_row['_bank_norm'],
                 'Valor': e_row['_val_num'],
                 '_status': status,
+                '_incluir': True,
                 '_date_obj': e_row['_date_obj'],
             })
         else:
             ext_cat = e_row['categoria']
             ext_cat_valid = ext_cat is not None and not pd.isna(ext_cat) and str(ext_cat).strip() != ""
             final_cat = str(ext_cat).strip() if ext_cat_valid else ""
-            stats['novos'] += 1
-            if not ext_cat_valid:
-                stats['sem_categoria'] += 1
+            lanc_str = "" if pd.isna(e_row['Lançamento']) else str(e_row['Lançamento']).strip()
+            sig = build_checking_tx_signature(
+                e_row['_date_obj'] or e_row['Data'],
+                e_row['_bank_norm'],
+                e_row['_val_num'],
+                lanc_str,
+                default_year=default_year,
+            )
+            is_ignored = sig in ignored_set
+            if is_ignored:
+                stats['ignorados'] += 1
+                row_status = 'Ignorado anteriormente'
+            else:
+                stats['novos'] += 1
+                row_status = 'Novo do Extrato'
+                if not ext_cat_valid:
+                    stats['sem_categoria'] += 1
             reconciled_rows.append({
                 'categoria': final_cat,
                 'Data': e_row['Data'],
-                'Lançamento': "" if pd.isna(e_row['Lançamento']) else str(e_row['Lançamento']).strip(),
+                'Lançamento': lanc_str,
                 'Banco': e_row['_bank_norm'],
                 'Valor': e_row['_val_num'],
-                '_status': 'Novo do Extrato',
+                '_status': row_status,
+                '_incluir': not is_ignored,
                 '_date_obj': e_row['_date_obj'],
             })
 
@@ -780,6 +815,7 @@ def reconcile_checking_transactions(
                         'Banco': s_row['_bank_norm'],
                         'Valor': s_row['_val_num'],
                         '_status': 'Mantido (Apenas no Sheets)',
+                        '_incluir': True,
                         '_date_obj': s_row['_date_obj'],
                     })
                 else:

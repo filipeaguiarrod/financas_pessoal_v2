@@ -279,3 +279,69 @@ class PostgresUploader:
          'sp': str(store_patterns).strip() or 'AMAZON,AMZN,SHOPEE,SHPP,MELI,MERCADOLIVRE',
       })
       self.connection.commit()
+
+   def ensure_checking_ignored_table(self):
+      schema = self._schema()
+      self.connection.execute(text(f'''
+         CREATE TABLE IF NOT EXISTS {schema}.checking_ignored_transactions (
+            id           SERIAL PRIMARY KEY,
+            tx_signature TEXT NOT NULL UNIQUE,
+            data         TEXT,
+            banco        TEXT,
+            lancamento   TEXT,
+            valor        NUMERIC(12, 2),
+            created_at   TIMESTAMP DEFAULT NOW()
+         )
+      '''))
+      self.connection.commit()
+
+   def get_checking_ignored_signatures(self) -> set[str]:
+      self.ensure_checking_ignored_table()
+      schema = self._schema()
+      result = self.connection.execute(
+         text(f'SELECT tx_signature FROM {schema}.checking_ignored_transactions')
+      )
+      return {str(row[0]).strip() for row in result.fetchall() if row and row[0]}
+
+   def save_checking_ignored_transactions(self, records: list[dict]) -> int:
+      if not records:
+         return 0
+      self.ensure_checking_ignored_table()
+      schema = self._schema()
+      stmt = text(f'''
+         INSERT INTO {schema}.checking_ignored_transactions
+            (tx_signature, data, banco, lancamento, valor)
+         VALUES (:tx_signature, :data, :banco, :lancamento, :valor)
+         ON CONFLICT (tx_signature) DO NOTHING
+      ''')
+      cleaned = []
+      for rec in records:
+         sig = str(rec.get('tx_signature') or '').strip()
+         if not sig:
+            continue
+         cleaned.append({
+            'tx_signature': sig,
+            'data': str(rec.get('data') or '').strip(),
+            'banco': str(rec.get('banco') or '').strip().upper(),
+            'lancamento': str(rec.get('lancamento') or '').strip(),
+            'valor': round(float(rec.get('valor') or 0.0), 2),
+         })
+      if not cleaned:
+         return 0
+      result = self.connection.execute(stmt, cleaned)
+      self.connection.commit()
+      return int(result.rowcount or 0)
+
+   def remove_checking_ignored_signatures(self, signatures: list[str]) -> int:
+      cleaned = [str(s).strip() for s in (signatures or []) if str(s).strip()]
+      if not cleaned:
+         return 0
+      self.ensure_checking_ignored_table()
+      schema = self._schema()
+      stmt = text(f'''
+         DELETE FROM {schema}.checking_ignored_transactions
+         WHERE tx_signature = :sig
+      ''')
+      result = self.connection.execute(stmt, [{'sig': s} for s in cleaned])
+      self.connection.commit()
+      return int(result.rowcount or 0)

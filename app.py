@@ -578,10 +578,16 @@ with st.expander("🏦 Conta Corrente", expanded=False):
                         df_ext_cls = active_checking_df.copy()
                     else:
                         df_ext_cls = checking_account.classify_checking_account(active_checking_df)
+                    try:
+                        ignored_sigs = postgres.PostgresUploader().get_checking_ignored_signatures()
+                    except Exception as ign_err:
+                        logging.warning(f"Não foi possível carregar ignorados de conta corrente: {ign_err}")
+                        ignored_sigs = set()
                     df_ck_rec, ck_rec_stats = reconciler.reconcile_checking_transactions(
                         df_sheets_ck,
                         df_ext_cls,
                         cutoff_date=cutoff_date if use_cutoff else None,
+                        ignored_signatures=ignored_sigs,
                     )
                     st.session_state["checking_reconcile_state"] = {
                         "df": df_ck_rec,
@@ -600,6 +606,7 @@ with st.expander("🏦 Conta Corrente", expanded=False):
             ck_cutoff = ck_rec_state.get("cutoff")
 
             apenas_sheets_ck = ck_stats.get("apenas_sheets", 0)
+            ignorados_ck = ck_stats.get("ignorados", 0)
             val_antigo_ck = ck_stats.get("valor_antigo", 0.0)
             val_novo_ck = ck_stats.get("valor_novo", 0.0)
             filtrados_corte = ck_stats.get("filtrados_por_corte", 0)
@@ -610,17 +617,23 @@ with st.expander("🏦 Conta Corrente", expanded=False):
                 f"(capacidade máxima: {ck_meta.get('max_rows', '-')} linhas){cutoff_txt}"
             )
 
+            ign_part = f" · **{ignorados_ck}** pré-desmarcado(s) (ignorados antes)" if ignorados_ck > 0 else ""
             st.info(
                 f"**{ck_stats.get('mantidos', 0)}** casado(s) com o Sheets · "
                 f"**{apenas_sheets_ck}** mantido(s) apenas do Sheets (fora da janela do extrato) · "
-                f"**{ck_stats.get('novos', 0)}** novo(s) do extrato."
+                f"**{ck_stats.get('novos', 0)}** novo(s) do extrato{ign_part}."
             )
 
             st.caption(
-                "Desmarque **Incluir** nas linhas que não quiser gravar na planilha e ajuste qualquer **Categoria** diretamente na tabela."
+                "Desmarque **Incluir** nas linhas que não quiser gravar na planilha (elas serão lembradas nas próximas conciliações) e ajuste qualquer **Categoria** diretamente na tabela."
             )
             editor_input_df = df_ck_rec[["categoria", "Data", "Lançamento", "Banco", "Valor", "_status"]].copy()
-            editor_input_df.insert(0, "incluir", True)
+            default_incluir = (
+                df_ck_rec["_incluir"].astype(bool).tolist()
+                if "_incluir" in df_ck_rec.columns
+                else [True] * len(editor_input_df)
+            )
+            editor_input_df.insert(0, "incluir", default_incluir)
 
             edited_ck_df = st.data_editor(
                 editor_input_df,
@@ -640,7 +653,8 @@ with st.expander("🏦 Conta Corrente", expanded=False):
             )
 
             selected_ck_df = edited_ck_df[edited_ck_df["incluir"] == True].drop(columns=["incluir"]).reset_index(drop=True)
-            excluded_count = len(edited_ck_df) - len(selected_ck_df)
+            deselected_ck_df = edited_ck_df[edited_ck_df["incluir"] != True].drop(columns=["incluir"]).reset_index(drop=True)
+            excluded_count = len(deselected_ck_df)
             val_selected_ck = round(float(selected_ck_df["Valor"].sum()), 2) if not selected_ck_df.empty else 0.0
 
             cm1, cm2 = st.columns(2)
@@ -652,7 +666,7 @@ with st.expander("🏦 Conta Corrente", expanded=False):
                 delta=f"{'+' if diff_ck >= 0 else ''}{_format_brl(diff_ck)}" if abs(diff_ck) >= 0.01 else "Sem diferença",
             )
             if excluded_count > 0:
-                st.caption(f"🚫 {excluded_count} lançamento(s) desmarcado(s) não serão gravados no Google Sheets.")
+                st.caption(f"🚫 {excluded_count} lançamento(s) desmarcado(s) não serão gravados e serão lembrados nas próximas conciliações.")
 
             confirm_ck_write = st.checkbox(
                 f"Confirmo gravar **{len(selected_ck_df)} lançamento(s)** selecionados diretamente na aba "
@@ -676,6 +690,32 @@ with st.expander("🏦 Conta Corrente", expanded=False):
                                 ck_meta["mes"],
                                 selected_ck_df,
                             )
+                        # Persiste desmarcados no Postgres e remove remarcados da lista de ignorados
+                        try:
+                            psql_ign = postgres.PostgresUploader()
+                            to_ignore = [
+                                {
+                                    "tx_signature": reconciler.build_checking_tx_signature(
+                                        r["Data"], r["Banco"], r["Valor"], r["Lançamento"]
+                                    ),
+                                    "data": r["Data"],
+                                    "banco": r["Banco"],
+                                    "lancamento": r["Lançamento"],
+                                    "valor": r["Valor"],
+                                }
+                                for _, r in deselected_ck_df.iterrows()
+                            ]
+                            to_unignore = [
+                                reconciler.build_checking_tx_signature(
+                                    r["Data"], r["Banco"], r["Valor"], r["Lançamento"]
+                                )
+                                for _, r in selected_ck_df.iterrows()
+                            ]
+                            psql_ign.save_checking_ignored_transactions(to_ignore)
+                            psql_ign.remove_checking_ignored_signatures(to_unignore)
+                        except Exception as save_ign_err:
+                            logging.warning(f"Não foi possível atualizar memória de ignorados: {save_ign_err}")
+
                         st.success(
                             f"✅ **{write_res.get('written_rows', len(selected_ck_df))} lançamento(s)** "
                             f"gravados com sucesso na aba **{write_res.get('mes')}** ({write_res.get('range')})!"

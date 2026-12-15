@@ -318,3 +318,29 @@ def test_infer_checking_cutoff_date_uses_sheets_min_date_or_tab_month():
     assert reconciler.infer_checking_cutoff_date(df_sheets, "novembro", reference_year=2026) == datetime.date(2026, 10, 30)
     assert reconciler.infer_checking_cutoff_date(pd.DataFrame(), "novembro", reference_year=2026) == datetime.date(2026, 11, 1)
     assert reconciler.infer_checking_cutoff_date(pd.DataFrame(), "março", reference_year=2026) == datetime.date(2026, 3, 1)
+
+
+def test_reconcile_checking_pre_deselects_previously_ignored_transactions():
+    import pandas as pd
+
+    ignored_sig = reconciler.build_checking_tx_signature(
+        "07/12/2026", "BRAD", -908.91, "PAGTO ELETRON COBRANCA LELLO"
+    )
+    df_ext = pd.DataFrame([
+        {"data": "07/12/2026", "lançamento": "PAGTO ELETRON COBRANCA LELLO", "ag./origem": "BRAD", "valor (R$)": "-908,91"},
+        {"data": "07/12/2026", "lançamento": "PIX ENVIADO DES: FLAVIO", "ag./origem": "BRAD", "valor (R$)": "-2350,00"},
+    ])
+    df_rec, stats = reconciler.reconcile_checking_transactions(
+        pd.DataFrame(),
+        df_ext,
+        ignored_signatures={ignored_sig},
+    )
+
+    assert stats["ignorados"] == 1
+    assert stats["novos"] == 1
+    row_ign = df_rec[df_rec["Valor"] == -908.91].iloc[0]
+    row_new = df_rec[df_rec["Valor"] == -2350.00].iloc[0]
+    assert bool(row_ign["_incluir"]) is False
+    assert row_ign["_status"] == "Ignorado anteriormente"
+    assert bool(row_new["_incluir"]) is True
+    assert row_new["_status"] == "Novo do Extrato"
