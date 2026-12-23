@@ -262,3 +262,186 @@ def build_category_series(
         "period_count": int(len(by_period)),
     }
     return series_df, stats
+
+
+INVESTMENT_CATEGORIES = ("A", "B", "C", "D")
+INVESTMENT_CATEGORY_LABELS = {
+    "A": "A — Reserva de Emergência",
+    "B": "B — Plano",
+    "C": "C — Viagem",
+    "D": "D — Independência Financeira",
+}
+
+HISTORICAL_ANNUAL_INVESTMENTS_SEED: list[dict[str, Any]] = [
+    {"ano": 2018, "categoria": "A", "saldo_real": 15976.15, "observacao": "Fechamento auditado"},
+    {"ano": 2018, "categoria": "B", "saldo_real": 2000.00, "observacao": "Fechamento auditado"},
+    {"ano": 2018, "categoria": "C", "saldo_real": 0.00, "observacao": "Fechamento auditado"},
+    {"ano": 2018, "categoria": "D", "saldo_real": 0.00, "observacao": "Fechamento auditado"},
+    {"ano": 2019, "categoria": "A", "saldo_real": 23019.63, "observacao": "Fechamento auditado"},
+    {"ano": 2019, "categoria": "B", "saldo_real": 13750.00, "observacao": "Fechamento auditado"},
+    {"ano": 2019, "categoria": "C", "saldo_real": 0.00, "observacao": "Fechamento auditado"},
+    {"ano": 2019, "categoria": "D", "saldo_real": 9317.00, "observacao": "Fechamento auditado"},
+    {"ano": 2020, "categoria": "A", "saldo_real": 30521.82, "observacao": "Fechamento auditado"},
+    {"ano": 2020, "categoria": "B", "saldo_real": 13450.00, "observacao": "Fechamento auditado"},
+    {"ano": 2020, "categoria": "C", "saldo_real": 700.00, "observacao": "Fechamento auditado"},
+    {"ano": 2020, "categoria": "D", "saldo_real": 31365.89, "observacao": "Fechamento auditado"},
+    {"ano": 2021, "categoria": "A", "saldo_real": 37821.82, "observacao": "Fechamento auditado"},
+    {"ano": 2021, "categoria": "B", "saldo_real": 13450.00, "observacao": "Fechamento auditado"},
+    {"ano": 2021, "categoria": "C", "saldo_real": 3428.51, "observacao": "Fechamento auditado"},
+    {"ano": 2021, "categoria": "D", "saldo_real": 61360.49, "observacao": "Fechamento auditado"},
+    {"ano": 2022, "categoria": "A", "saldo_real": 39062.64, "observacao": "Fechamento auditado"},
+    {"ano": 2022, "categoria": "B", "saldo_real": 0.00, "observacao": "Fechamento auditado"},
+    {"ano": 2022, "categoria": "C", "saldo_real": 0.00, "observacao": "Fechamento auditado"},
+    {"ano": 2022, "categoria": "D", "saldo_real": 66882.66, "observacao": "Fechamento auditado"},
+    {"ano": 2023, "categoria": "A", "saldo_real": 77837.61, "observacao": "Fechamento auditado"},
+    {"ano": 2023, "categoria": "B", "saldo_real": 0.00, "observacao": "Fechamento auditado"},
+    {"ano": 2023, "categoria": "C", "saldo_real": 3821.54, "observacao": "Fechamento auditado"},
+    {"ano": 2023, "categoria": "D", "saldo_real": 85959.69, "observacao": "Fechamento auditado"},
+    {"ano": 2024, "categoria": "A", "saldo_real": 77511.40, "observacao": "Fechamento auditado"},
+    {"ano": 2024, "categoria": "B", "saldo_real": 0.00, "observacao": "Fechamento auditado"},
+    {"ano": 2024, "categoria": "C", "saldo_real": 614.30, "observacao": "Fechamento auditado"},
+    {"ano": 2024, "categoria": "D", "saldo_real": 85397.43, "observacao": "Fechamento auditado"},
+    {"ano": 2025, "categoria": "A", "saldo_real": 78799.85, "observacao": "Fechamento auditado"},
+    {"ano": 2025, "categoria": "B", "saldo_real": 1043.46, "observacao": "Fechamento auditado"},
+    {"ano": 2025, "categoria": "C", "saldo_real": 0.00, "observacao": "Fechamento auditado"},
+    {"ano": 2025, "categoria": "D", "saldo_real": 94271.60, "observacao": "Fechamento auditado"},
+]
+
+
+def load_annual_investments(psql: Any) -> pd.DataFrame:
+    """Garante tabela annual_investments, aplica seed 2018-2025 se vazia e retorna saldos reais."""
+    psql.seed_annual_investments_if_empty(HISTORICAL_ANNUAL_INVESTMENTS_SEED)
+    return psql.get_annual_investments()
+
+
+def pivot_annual_investments(real_df: pd.DataFrame) -> pd.DataFrame:
+    """Gera visão pivô (Ano | Competência | A | B | C | D | Total Real) para exibição."""
+    cols = ["ano", "competencia", "A", "B", "C", "D", "total_real"]
+    if real_df is None or real_df.empty:
+        return pd.DataFrame(columns=cols)
+
+    df = real_df.copy()
+    df["ano"] = df["ano"].astype(int)
+    df["categoria"] = df["categoria"].astype(str).str.strip().str.upper()
+    df["saldo_real"] = pd.to_numeric(df["saldo_real"], errors="coerce").fillna(0.0).astype(float)
+
+    piv = df.pivot_table(index="ano", columns="categoria", values="saldo_real", aggfunc="sum", fill_value=0.0)
+    for cat in INVESTMENT_CATEGORIES:
+        if cat not in piv.columns:
+            piv[cat] = 0.0
+    piv = piv[list(INVESTMENT_CATEGORIES)].reset_index()
+    piv["competencia"] = piv["ano"].map(lambda y: f"12/{int(y)}")
+    piv["total_real"] = piv[list(INVESTMENT_CATEGORIES)].sum(axis=1).round(2)
+    return piv[cols].sort_values("ano", ascending=False).reset_index(drop=True)
+
+
+def build_investment_performance(
+    balances_df: pd.DataFrame,
+    real_investments_df: pd.DataFrame,
+    categories: list[str] | None = None,
+) -> pd.DataFrame:
+    """Cruza aportes líquidos (annual_balances) com saldos reais 12/YYYY (annual_investments).
+
+    Calcula por ano: saldo_inicial, aporte_ano, aporte_acumulado, saldo_esperado,
+    saldo_real, delta_juros, delta_acumulado e rentabilidade_pct (Modified Dietz).
+    """
+    cols = [
+        "ano",
+        "competencia",
+        "saldo_inicial",
+        "aporte_ano",
+        "aporte_acumulado",
+        "saldo_esperado",
+        "saldo_real",
+        "delta_juros",
+        "delta_acumulado",
+        "rentabilidade_pct",
+    ]
+    if real_investments_df is None or real_investments_df.empty:
+        return pd.DataFrame(columns=cols)
+
+    selected_cats = (
+        [str(c).strip().upper() for c in categories if str(c).strip()]
+        if categories
+        else list(INVESTMENT_CATEGORIES)
+    )
+    if not selected_cats:
+        return pd.DataFrame(columns=cols)
+
+    # Saldos reais agrupados por ano nas carteiras selecionadas
+    rdf = real_investments_df.copy()
+    rdf["ano"] = rdf["ano"].astype(int)
+    rdf["categoria"] = rdf["categoria"].astype(str).str.strip().str.upper()
+    rdf["saldo_real"] = pd.to_numeric(rdf["saldo_real"], errors="coerce").fillna(0.0).astype(float)
+    real_by_year = (
+        rdf[rdf["categoria"].isin(selected_cats)]
+        .groupby("ano")["saldo_real"]
+        .sum()
+        .to_dict()
+    )
+
+    years = sorted(int(y) for y in rdf["ano"].unique())
+    if not years:
+        return pd.DataFrame(columns=cols)
+
+    # Aportes líquidos por ano nas carteiras selecionadas
+    norm_bal = normalize_annual_balances_df(balances_df)
+    inv_bal = norm_bal[norm_bal["macro_categoria"] == INVESTIMENTOS_MACRO].copy()
+    if not inv_bal.empty:
+        inv_bal["cat_up"] = inv_bal["categoria"].str.upper()
+        aporte_by_year = (
+            inv_bal[inv_bal["cat_up"].isin(selected_cats)]
+            .groupby("ano")["valor_categoria"]
+            .sum()
+            .to_dict()
+        )
+    else:
+        aporte_by_year = {}
+
+    records: list[dict[str, Any]] = []
+    first_year = years[0]
+    cum_aporte = 0.0
+    cum_delta = 0.0
+
+    for yr in years:
+        saldo_real = round(float(real_by_year.get(yr, 0.0)), 2)
+        aporte_ano = round(float(aporte_by_year.get(yr, 0.0)), 2)
+        has_prev = (yr - 1) in real_by_year
+
+        if has_prev:
+            saldo_ini = round(float(real_by_year[yr - 1]), 2)
+            saldo_esperado = round(saldo_ini + aporte_ano, 2)
+            delta_juros = round(saldo_real - saldo_esperado, 2)
+            base_dietz = saldo_ini + 0.5 * aporte_ano
+            rentab_pct = round((delta_juros / base_dietz) * 100.0, 2) if base_dietz > 0 else None
+        else:
+            saldo_ini = 0.0
+            # Primeiro ano (ex.: 2018): não temos saldo real anterior; usamos saldo_real como base inicial
+            saldo_esperado = round(aporte_ano, 2)
+            delta_juros = round(saldo_real - aporte_ano, 2) if yr == first_year and set(selected_cats) == set(INVESTMENT_CATEGORIES) else 0.0
+            rentab_pct = None
+
+        # Para o aporte acumulado ficar coerente mesmo em subconjuntos (ex.: A+D a partir do saldo inicial de 2018)
+        if not has_prev and yr == first_year and set(selected_cats) != set(INVESTMENT_CATEGORIES):
+            cum_aporte = round(saldo_real, 2)
+        else:
+            cum_aporte = round(cum_aporte + aporte_ano, 2)
+
+        cum_delta = round(cum_delta + delta_juros, 2)
+
+        records.append(
+            {
+                "ano": yr,
+                "competencia": f"12/{yr}",
+                "saldo_inicial": saldo_ini,
+                "aporte_ano": aporte_ano,
+                "aporte_acumulado": cum_aporte,
+                "saldo_esperado": saldo_esperado,
+                "saldo_real": saldo_real,
+                "delta_juros": delta_juros,
+                "delta_acumulado": cum_delta,
+                "rentabilidade_pct": rentab_pct,
+            }
+        )
+
+    return pd.DataFrame(records, columns=cols)

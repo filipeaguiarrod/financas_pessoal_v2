@@ -106,3 +106,52 @@ def test_build_category_series_macro_level_multiple():
     assert len(series) == 4
     assert stats["total"] == pytest.approx(18200.0)
     assert stats["max_periodo"] == "2024"
+
+
+def test_pivot_annual_investments():
+    real_df = pd.DataFrame(annual_history.HISTORICAL_ANNUAL_INVESTMENTS_SEED)
+    piv = annual_history.pivot_annual_investments(real_df)
+    assert list(piv["ano"])[0] == 2025
+    assert list(piv["ano"])[-1] == 2018
+    row_2025 = piv[piv["ano"] == 2025].iloc[0]
+    assert row_2025["competencia"] == "12/2025"
+    assert row_2025["total_real"] == pytest.approx(174114.91)
+
+
+def test_build_investment_performance_global_and_filtered():
+    balances = pd.DataFrame(
+        [
+            {"data": "2023-01-01", "macro_categoria": "Investimentos", "categoria": "A", "valor_categoria": 10000.0},
+            {"data": "2023-06-01", "macro_categoria": "Investimentos", "categoria": "D", "valor_categoria": 20000.0},
+            {"data": "2024-03-01", "macro_categoria": "Investimentos", "categoria": "A", "valor_categoria": 5000.0},
+            {"data": "2024-07-01", "macro_categoria": "Investimentos", "categoria": "D", "valor_categoria": 10000.0},
+            {"data": "2024-09-01", "macro_categoria": "Investimentos", "categoria": "B", "valor_categoria": 2000.0},
+        ]
+    )
+    real_df = pd.DataFrame(
+        [
+            {"ano": 2023, "categoria": "A", "saldo_real": 10000.0},
+            {"ano": 2023, "categoria": "B", "saldo_real": 0.0},
+            {"ano": 2023, "categoria": "C", "saldo_real": 0.0},
+            {"ano": 2023, "categoria": "D", "saldo_real": 20000.0},
+            {"ano": 2024, "categoria": "A", "saldo_real": 16500.0},  # esperado 15000 -> +1500 (+12.0%)
+            {"ano": 2024, "categoria": "B", "saldo_real": 0.0},      # gasto -> -2000
+            {"ano": 2024, "categoria": "C", "saldo_real": 0.0},
+            {"ano": 2024, "categoria": "D", "saldo_real": 32500.0},  # esperado 30000 -> +2500 (+10.0%)
+        ]
+    )
+
+    perf_ad = annual_history.build_investment_performance(balances, real_df, categories=["A", "D"])
+    r24 = perf_ad[perf_ad["ano"] == 2024].iloc[0]
+    assert r24["saldo_inicial"] == pytest.approx(30000.0)
+    assert r24["aporte_ano"] == pytest.approx(15000.0)
+    assert r24["saldo_esperado"] == pytest.approx(45000.0)
+    assert r24["saldo_real"] == pytest.approx(49000.0)
+    assert r24["delta_juros"] == pytest.approx(4000.0)
+    # Modified Dietz: 4000 / (30000 + 7500) = 10.67%
+    assert r24["rentabilidade_pct"] == pytest.approx(10.67)
+
+    perf_a = annual_history.build_investment_performance(balances, real_df, categories=["A"])
+    r24_a = perf_a[perf_a["ano"] == 2024].iloc[0]
+    assert r24_a["delta_juros"] == pytest.approx(1500.0)
+    assert r24_a["rentabilidade_pct"] == pytest.approx(12.0)

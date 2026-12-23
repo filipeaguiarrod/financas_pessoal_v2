@@ -558,6 +558,129 @@ with tab_annual:
             except Exception as exc:
                 st.error(f"Erro ao chamar /backup/gastos-sheet: {exc}")
 
+    # --- Seção: Saldos Reais de Investimentos (Fechamento 12/YYYY) ---
+    st.divider()
+    st.subheader("💎 Saldos Reais de Investimentos (`annual_investments` — Fechamento 12/YYYY)")
+    st.caption(
+        "Registre o saldo real observado na corretora/banco no mês 12 por carteira (A, B, C, D) para cruzar com os aportes e calcular o delta de juros/rendimentos no Histórico Financeiro."
+    )
+
+    if not db_conn_ok:
+        st.warning(f"Não foi possível conectar ao banco de dados: {db_conn_err}")
+    else:
+        try:
+            real_inv_df = annual_history.load_annual_investments(psql)
+            piv_real_df = annual_history.pivot_annual_investments(real_inv_df)
+        except Exception as exc:
+            real_inv_df = pd.DataFrame()
+            piv_real_df = pd.DataFrame()
+            st.error(f"Erro ao carregar `annual_investments`: {exc}")
+
+        col_inv_tbl, col_inv_form = st.columns([1.2, 1], gap="large")
+
+        with col_inv_tbl:
+            st.markdown("#### Fechamentos Cadastrados (`12/YYYY`)")
+            if piv_real_df.empty:
+                st.info("Nenhum saldo real cadastrado ainda.")
+            else:
+                st.dataframe(
+                    piv_real_df,
+                    use_container_width=True,
+                    hide_index=True,
+                    column_config={
+                        "ano": st.column_config.NumberColumn("Ano", format="%d"),
+                        "competencia": st.column_config.TextColumn("Comp."),
+                        "A": st.column_config.NumberColumn("A (Reserva)", format="R$ %.2f"),
+                        "B": st.column_config.NumberColumn("B (Plano)", format="R$ %.2f"),
+                        "C": st.column_config.NumberColumn("C (Viagem)", format="R$ %.2f"),
+                        "D": st.column_config.NumberColumn("D (Indep.)", format="R$ %.2f"),
+                        "total_real": st.column_config.NumberColumn("Total Real", format="R$ %.2f"),
+                    },
+                )
+
+        with col_inv_form:
+            st.markdown("#### Cadastrar / Atualizar Fechamento (`12/YYYY`)")
+            inv_edit_year = st.number_input(
+                "Ano do fechamento (competência 12/YYYY)",
+                min_value=2015,
+                max_value=2100,
+                value=datetime.datetime.now().year,
+                step=1,
+                key="real_inv_edit_year",
+            )
+
+            # Pré-carrega valores existentes se o ano já estiver cadastrado
+            existing_vals = {"A": 0.0, "B": 0.0, "C": 0.0, "D": 0.0}
+            existing_obs = ""
+            if not real_inv_df.empty:
+                yr_rows = real_inv_df[real_inv_df["ano"] == int(inv_edit_year)]
+                for _, r in yr_rows.iterrows():
+                    cat_k = str(r["categoria"]).strip().upper()
+                    if cat_k in existing_vals:
+                        existing_vals[cat_k] = float(r["saldo_real"])
+                    if r.get("observacao") and not existing_obs:
+                        existing_obs = str(r["observacao"])
+
+            with st.form(f"real_inv_form_{int(inv_edit_year)}"):
+                ic1, ic2 = st.columns(2)
+                with ic1:
+                    val_a = st.number_input(
+                        "A — Reserva de Emergência (R$)",
+                        min_value=0.0,
+                        value=existing_vals["A"],
+                        step=100.0,
+                        format="%.2f",
+                    )
+                    val_c = st.number_input(
+                        "C — Viagem (R$)",
+                        min_value=0.0,
+                        value=existing_vals["C"],
+                        step=100.0,
+                        format="%.2f",
+                    )
+                with ic2:
+                    val_b = st.number_input(
+                        "B — Plano (R$)",
+                        min_value=0.0,
+                        value=existing_vals["B"],
+                        step=100.0,
+                        format="%.2f",
+                    )
+                    val_d = st.number_input(
+                        "D — Independência (R$)",
+                        min_value=0.0,
+                        value=existing_vals["D"],
+                        step=100.0,
+                        format="%.2f",
+                    )
+
+                inv_obs = st.text_input(
+                    "Observação (opcional)",
+                    value=existing_obs,
+                    placeholder="Ex.: Parcial dez/2026 após aportes do mês",
+                )
+                total_preview = val_a + val_b + val_c + val_d
+                st.caption(f"Total informado para **12/{int(inv_edit_year)}**: **{annual_history.format_brl(total_preview)}**")
+
+                save_real_inv = st.form_submit_button(
+                    f"💾 Salvar Saldo Real 12/{int(inv_edit_year)}",
+                    type="primary",
+                    use_container_width=True,
+                )
+
+            if save_real_inv:
+                try:
+                    psql.upsert_annual_investments(
+                        ano=int(inv_edit_year),
+                        values_by_category={"A": val_a, "B": val_b, "C": val_c, "D": val_d},
+                        observacao=inv_obs,
+                    )
+                    st.cache_data.clear()
+                    st.success(f"Saldo real de **12/{int(inv_edit_year)}** ({annual_history.format_brl(total_preview)}) salvo com sucesso!")
+                    st.rerun()
+                except Exception as exc:
+                    st.error(f"Erro ao salvar em `annual_investments`: {exc}")
+
 
 with tab_ecommerce:
     st.subheader("🛒 Sincronização E-commerce (Sheets → DB) & Regras de Matching")

@@ -345,3 +345,110 @@ class PostgresUploader:
       result = self.connection.execute(stmt, [{'sig': s} for s in cleaned])
       self.connection.commit()
       return int(result.rowcount or 0)
+
+   def ensure_annual_investments_table(self):
+      schema = self._schema()
+      self.connection.execute(text(f'''
+         CREATE TABLE IF NOT EXISTS {schema}.annual_investments (
+            ano            INTEGER NOT NULL,
+            dt_competencia DATE NOT NULL,
+            categoria      TEXT NOT NULL,
+            saldo_real     NUMERIC(14, 2) NOT NULL,
+            observacao     TEXT NOT NULL DEFAULT '',
+            updated_at     TIMESTAMP DEFAULT NOW(),
+            PRIMARY KEY (ano, categoria)
+         )
+      '''))
+      self.connection.commit()
+
+   def get_annual_investments(self) -> pd.DataFrame:
+      self.ensure_annual_investments_table()
+      schema = self._schema()
+      result = self.connection.execute(text(f'''
+         SELECT ano, dt_competencia, categoria, saldo_real, observacao, updated_at
+         FROM {schema}.annual_investments
+         ORDER BY ano, categoria
+      '''))
+      df_res = pd.DataFrame(result.fetchall(), columns=result.keys())
+      if not df_res.empty:
+         df_res['ano'] = df_res['ano'].astype(int)
+         df_res['saldo_real'] = df_res['saldo_real'].astype(float)
+      return df_res
+
+   def upsert_annual_investments(
+      self,
+      ano: int,
+      values_by_category: dict[str, float],
+      observacao: str = "",
+   ) -> int:
+      from datetime import date as _date
+
+      self.ensure_annual_investments_table()
+      schema = self._schema()
+      dt_comp = _date(int(ano), 12, 1)
+      obs = str(observacao or "").strip()
+
+      stmt = text(f'''
+         INSERT INTO {schema}.annual_investments
+            (ano, dt_competencia, categoria, saldo_real, observacao, updated_at)
+         VALUES (:ano, :dt_comp, :cat, :saldo, :obs, NOW())
+         ON CONFLICT (ano, categoria) DO UPDATE SET
+            dt_competencia = EXCLUDED.dt_competencia,
+            saldo_real = EXCLUDED.saldo_real,
+            observacao = EXCLUDED.observacao,
+            updated_at = NOW()
+      ''')
+
+      records = []
+      for cat, val in values_by_category.items():
+         cat_clean = str(cat).strip().upper()
+         if not cat_clean:
+            continue
+         records.append({
+            'ano': int(ano),
+            'dt_comp': dt_comp,
+            'cat': cat_clean,
+            'saldo': round(float(val), 2),
+            'obs': obs,
+         })
+
+      if not records:
+         return 0
+
+      result = self.connection.execute(stmt, records)
+      self.connection.commit()
+      return int(result.rowcount or len(records))
+
+   def seed_annual_investments_if_empty(self, records: list[dict]) -> int:
+      """Popula saldos históricos iniciais apenas se annual_investments estiver vazia."""
+      if not records:
+         return 0
+      self.ensure_annual_investments_table()
+      schema = self._schema()
+      count = self.connection.execute(
+         text(f'SELECT COUNT(*) FROM {schema}.annual_investments')
+      ).scalar()
+      if count and int(count) > 0:
+         return 0
+
+      from datetime import date as _date
+
+      stmt = text(f'''
+         INSERT INTO {schema}.annual_investments
+            (ano, dt_competencia, categoria, saldo_real, observacao, updated_at)
+         VALUES (:ano, :dt_comp, :cat, :saldo, :obs, NOW())
+         ON CONFLICT (ano, categoria) DO NOTHING
+      ''')
+      payload = [
+         {
+            'ano': int(r['ano']),
+            'dt_comp': _date(int(r['ano']), 12, 1),
+            'cat': str(r['categoria']).strip().upper(),
+            'saldo': round(float(r['saldo_real']), 2),
+            'obs': str(r.get('observacao') or 'Fechamento auditado').strip(),
+         }
+         for r in records
+      ]
+      result = self.connection.execute(stmt, payload)
+      self.connection.commit()
+      return int(result.rowcount or 0)
