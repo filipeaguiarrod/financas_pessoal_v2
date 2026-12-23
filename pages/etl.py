@@ -3,10 +3,14 @@ import requests
 import datetime
 import os
 import pandas as pd
+from dotenv import load_dotenv
 from src.sidebars import Navbar
+from src import annual_history
 
-# Configuração da API
-API_URL = "http://192.168.3.4:7555"
+load_dotenv()
+
+# Configuração da API (usa FINANCAS_API_URL do .env com fallback para o servidor local)
+API_URL = (os.environ.get("FINANCAS_API_URL") or "http://192.168.3.4:7555").strip().rstrip("/")
 
 st.set_page_config(page_title="Painel de Controle ETL", layout="wide")
 Navbar()
@@ -67,7 +71,11 @@ except Exception as e:
     db_conn_ok = False
     db_conn_err = str(e)
 
-tab_etl, tab_ecommerce = st.tabs(["🔄 ETL Mensal & Banco", "🛒 Sync E-commerce & Matching"])
+tab_etl, tab_annual, tab_ecommerce = st.tabs([
+    "🔄 ETL Mensal & Banco",
+    "📅 ETL Anual & Backup",
+    "🛒 Sync E-commerce & Matching",
+])
 
 with tab_etl:
 
@@ -351,6 +359,204 @@ with tab_etl:
 
         except Exception as e:
             st.error(f"Erro ao consultar dados: {e}")
+
+
+with tab_annual:
+    st.subheader("📅 ETL Anual (Drive/CSV → `annual_balances`) & Backup")
+    st.caption(
+        "Sincronize balanços anuais via `POST /sync-annual` e crie backups da planilha `Gastos Banco_V19` via `POST /backup/gastos-sheet`."
+    )
+
+    col_ann_left, col_ann_right = st.columns([1.15, 1], gap="large")
+
+    with col_ann_left:
+        st.markdown("#### Anos Carregados no Banco")
+        if st.button("🔄 Atualizar Status Anual", use_container_width=True, key="btn_refresh_annual_status"):
+            st.cache_data.clear()
+            st.rerun()
+
+        if not db_conn_ok:
+            st.warning(f"Não foi possível conectar ao banco de dados: {db_conn_err}")
+        else:
+            try:
+                annual_raw_df = annual_history.load_annual_balances(psql)
+                years_summary_df = annual_history.summarize_loaded_years(annual_raw_df)
+
+                if years_summary_df.empty:
+                    st.info("Nenhum ano encontrado em `annual_balances`.")
+                else:
+                    m_a1, m_a2, m_a3 = st.columns(3)
+                    m_a1.metric("Anos carregados", len(years_summary_df))
+                    m_a2.metric("Período", f"{int(years_summary_df['ano'].min())}–{int(years_summary_df['ano'].max())}")
+                    m_a3.metric("Total de registros", f"{int(years_summary_df['linhas'].sum()):,}".replace(",", "."))
+
+                    st.dataframe(
+                        years_summary_df,
+                        use_container_width=True,
+                        hide_index=True,
+                        column_config={
+                            "ano": st.column_config.NumberColumn("Ano", format="%d"),
+                            "linhas": st.column_config.NumberColumn("Linhas", format="%d"),
+                            "receita": st.column_config.NumberColumn("Receita (R$)", format="R$ %.2f"),
+                            "despesas": st.column_config.NumberColumn("Despesas (R$)", format="R$ %.2f"),
+                            "investimentos": st.column_config.NumberColumn("Invest. (R$)", format="R$ %.2f"),
+                            "saidas": st.column_config.NumberColumn("Saídas (R$)", format="R$ %.2f"),
+                            "saldo_liquido": st.column_config.NumberColumn("Saldo Líq. (R$)", format="R$ %.2f"),
+                            "ultima_carga": st.column_config.TextColumn("Últ. Carga"),
+                        },
+                    )
+            except Exception as exc:
+                st.error(f"Erro ao consultar `annual_balances`: {exc}")
+
+    with col_ann_right:
+        st.markdown("#### Executar Sincronização Anual (`POST /sync-annual`)")
+        default_year = datetime.datetime.now().year
+        with st.form("annual_etl_form"):
+            c_yr, c_src = st.columns(2)
+            with c_yr:
+                annual_year = st.number_input(
+                    "Ano",
+                    min_value=2015,
+                    max_value=2100,
+                    value=default_year,
+                    step=1,
+                )
+            with c_src:
+                source_options = {
+                    "drive": "Google Drive (padrão)",
+                    "auto": "Automático (Drive → CSV)",
+                    "csv": "CSV local no servidor",
+                }
+                annual_source = st.selectbox(
+                    "Origem dos Dados",
+                    options=list(source_options.keys()),
+                    format_func=lambda x: source_options[x],
+                )
+
+            c_t1, c_t2 = st.columns(2)
+            with c_t1:
+                annual_dry_run = st.toggle(
+                    "Dry-run (apenas validar)",
+                    value=False,
+                    help="Extrai e valida a planilha sem gravar no PostgreSQL.",
+                )
+            with c_t2:
+                annual_run_backup = st.toggle(
+                    "Criar backup_YYYY junto",
+                    value=False,
+                    help="Cria também uma cópia backup_YYYY de Gastos Banco_V19 no Drive após gravar.",
+                )
+
+            with st.expander("⚙️ Opções Avançadas (IMPORTRANGE / Reconstrução)", expanded=False):
+                annual_allow_importrange = st.toggle(
+                    "Permitir ano passado com IMPORTRANGE ativo",
+                    value=False,
+                    help="Desativa a trava de segurança que bloqueia anos anteriores com fórmulas IMPORTRANGE.",
+                )
+                annual_backup_sheet_id = st.text_input(
+                    "Backup Sheet ID (opcional)",
+                    value="",
+                    placeholder="ID de uma cópia histórica de Gastos Banco_V19",
+                    help="Usado apenas para reconstruir células IMPORTRANGE a partir de um backup.",
+                )
+
+            submit_annual = st.form_submit_button(
+                "🚀 Sincronizar Balanço Anual",
+                use_container_width=True,
+                type="primary",
+            )
+
+        if submit_annual:
+            payload = {
+                "year": int(annual_year),
+                "source": annual_source,
+                "dry_run": bool(annual_dry_run),
+                "allow_importrange": bool(annual_allow_importrange),
+                "run_backup": bool(annual_run_backup),
+            }
+            if annual_backup_sheet_id.strip():
+                payload["backup_sheet_id"] = annual_backup_sheet_id.strip()
+
+            try:
+                with st.spinner(f"Processando balanço anual de {int(annual_year)} ({annual_source})..."):
+                    ann_resp = requests.post(f"{API_URL}/sync-annual", json=payload, timeout=120)
+
+                if ann_resp.status_code == 200:
+                    res = ann_resp.json()
+                    st.success(res.get("message", f"Ano {int(annual_year)} processado com sucesso."))
+
+                    report = res.get("report") or {}
+                    r1, r2, r3, r4 = st.columns(4)
+                    r1.metric("Linhas", res.get("inserted_rows", 0) if not res.get("dry_run") else report.get("row_count", 0))
+                    r2.metric("Receita", annual_history.format_brl(report.get("recebimentos_sum", 0.0)))
+                    r3.metric("Despesas", annual_history.format_brl(report.get("despesas_sum", 0.0)))
+                    r4.metric("Investimentos", annual_history.format_brl(report.get("investimentos_sum", 0.0)))
+
+                    warnings = report.get("warnings") or []
+                    for w in warnings:
+                        st.warning(w)
+
+                    backup_info = res.get("backup")
+                    if backup_info:
+                        st.info(
+                            f"📦 Backup no Drive: **{backup_info.get('backup_name')}** "
+                            f"(substituído: {'sim' if backup_info.get('replaced_existing') else 'não'})"
+                        )
+
+                    with st.expander("📋 Detalhes do Relatório de Validação", expanded=False):
+                        st.json(res)
+                else:
+                    try:
+                        err_detail = ann_resp.json().get("detail", ann_resp.text)
+                    except Exception:
+                        err_detail = ann_resp.text
+                    st.error(f"Erro {ann_resp.status_code}: {err_detail}")
+            except Exception as exc:
+                st.error(f"Erro ao chamar /sync-annual: {exc}")
+
+        st.divider()
+        st.markdown("#### 📦 Backup Avulso de `Gastos Banco_V19` (`POST /backup/gastos-sheet`)")
+        with st.form("annual_backup_form"):
+            b_col1, b_col2 = st.columns([1, 1.4], vertical_alignment="bottom")
+            with b_col1:
+                backup_year = st.number_input(
+                    "Ano do Backup",
+                    min_value=2015,
+                    max_value=2100,
+                    value=default_year,
+                    step=1,
+                    key="annual_backup_year",
+                )
+            with b_col2:
+                backup_overwrite = st.toggle(
+                    "Substituir backup existente",
+                    value=True,
+                    key="annual_backup_overwrite",
+                )
+            submit_backup = st.form_submit_button(
+                "📦 Criar Backup Anual no Drive",
+                use_container_width=True,
+            )
+
+        if submit_backup:
+            try:
+                with st.spinner(f"Criando backup_{int(backup_year)} no Google Drive..."):
+                    bk_resp = requests.post(
+                        f"{API_URL}/backup/gastos-sheet",
+                        json={"year": int(backup_year), "overwrite": bool(backup_overwrite)},
+                        timeout=60,
+                    )
+                if bk_resp.status_code == 200:
+                    bk_data = bk_resp.json()
+                    st.success(bk_data.get("message", "Backup concluído."))
+                else:
+                    try:
+                        err_detail = bk_resp.json().get("detail", bk_resp.text)
+                    except Exception:
+                        err_detail = bk_resp.text
+                    st.error(f"Erro {bk_resp.status_code}: {err_detail}")
+            except Exception as exc:
+                st.error(f"Erro ao chamar /backup/gastos-sheet: {exc}")
 
 
 with tab_ecommerce:
