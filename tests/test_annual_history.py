@@ -123,7 +123,8 @@ def test_build_investment_performance_global_and_filtered():
         [
             {"data": "2023-01-01", "macro_categoria": "Investimentos", "categoria": "A", "valor_categoria": 10000.0},
             {"data": "2023-06-01", "macro_categoria": "Investimentos", "categoria": "D", "valor_categoria": 20000.0},
-            {"data": "2024-03-01", "macro_categoria": "Investimentos", "categoria": "A", "valor_categoria": 5000.0},
+            {"data": "2024-03-01", "macro_categoria": "Investimentos", "categoria": "A", "valor_categoria": 7000.0},
+            {"data": "2024-04-01", "macro_categoria": "Investimentos", "categoria": "A", "valor_categoria": -2000.0},
             {"data": "2024-07-01", "macro_categoria": "Investimentos", "categoria": "D", "valor_categoria": 10000.0},
             {"data": "2024-09-01", "macro_categoria": "Investimentos", "categoria": "B", "valor_categoria": 2000.0},
         ]
@@ -134,24 +135,30 @@ def test_build_investment_performance_global_and_filtered():
             {"ano": 2023, "categoria": "B", "saldo_real": 0.0},
             {"ano": 2023, "categoria": "C", "saldo_real": 0.0},
             {"ano": 2023, "categoria": "D", "saldo_real": 20000.0},
-            {"ano": 2024, "categoria": "A", "saldo_real": 16500.0},  # esperado 15000 -> +1500 (+12.0%)
-            {"ano": 2024, "categoria": "B", "saldo_real": 0.0},      # gasto -> -2000
+            {"ano": 2024, "categoria": "A", "saldo_real": 16500.0},  # previsto 15000 -> +1500
+            {"ano": 2024, "categoria": "B", "saldo_real": 0.0},
             {"ano": 2024, "categoria": "C", "saldo_real": 0.0},
-            {"ano": 2024, "categoria": "D", "saldo_real": 32500.0},  # esperado 30000 -> +2500 (+10.0%)
+            {"ano": 2024, "categoria": "D", "saldo_real": 32500.0},  # previsto 30000 -> +2500
         ]
     )
 
     perf_ad = annual_history.build_investment_performance(balances, real_df, categories=["A", "D"])
+    r23 = perf_ad[perf_ad["ano"] == 2023].iloc[0]
+    assert bool(r23["has_prev_year"]) is False
+    assert pd.isna(r23["saldo_previsto"])
+
     r24 = perf_ad[perf_ad["ano"] == 2024].iloc[0]
+    assert bool(r24["has_prev_year"]) is True
     assert r24["saldo_inicial"] == pytest.approx(30000.0)
-    assert r24["aporte_ano"] == pytest.approx(15000.0)
-    assert r24["saldo_esperado"] == pytest.approx(45000.0)
+    assert r24["aportes_pos"] == pytest.approx(17000.0)
+    assert r24["resgates_neg"] == pytest.approx(-2000.0)
+    assert r24["aporte_liquido"] == pytest.approx(15000.0)
+    assert r24["saldo_previsto"] == pytest.approx(45000.0)
     assert r24["saldo_real"] == pytest.approx(49000.0)
-    assert r24["delta_juros"] == pytest.approx(4000.0)
-    # Modified Dietz: 4000 / (30000 + 7500) = 10.67%
-    assert r24["rentabilidade_pct"] == pytest.approx(10.67)
+    assert r24["delta_real_previsto"] == pytest.approx(4000.0)
 
     perf_a = annual_history.build_investment_performance(balances, real_df, categories=["A"])
     r24_a = perf_a[perf_a["ano"] == 2024].iloc[0]
-    assert r24_a["delta_juros"] == pytest.approx(1500.0)
-    assert r24_a["rentabilidade_pct"] == pytest.approx(12.0)
+    assert r24_a["aportes_pos"] == pytest.approx(7000.0)
+    assert r24_a["resgates_neg"] == pytest.approx(-2000.0)
+    assert r24_a["delta_real_previsto"] == pytest.approx(1500.0)

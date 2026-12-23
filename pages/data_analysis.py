@@ -82,7 +82,7 @@ def apply_clean_layout(fig: go.Figure, *, height: int = 380, barmode: str = "gro
         template="plotly_white",
         height=height,
         barmode=barmode,
-        margin=dict(l=16, r=16, t=24, b=16),
+        margin=dict(l=16, r=16, t=36, b=44),
         hovermode="x unified",
         legend=dict(
             orientation="h",
@@ -97,6 +97,7 @@ def apply_clean_layout(fig: go.Figure, *, height: int = 380, barmode: str = "gro
             showgrid=False,
             linecolor="#E2E8F0",
             tickfont=dict(size=11),
+            automargin=True,
         ),
         yaxis=dict(
             gridcolor="#F1F5F9",
@@ -104,6 +105,7 @@ def apply_clean_layout(fig: go.Figure, *, height: int = 380, barmode: str = "gro
             zerolinewidth=1.2,
             tickprefix="R$ ",
             separatethousands=True,
+            automargin=True,
         ),
         plot_bgcolor="rgba(0,0,0,0)",
         paper_bgcolor="rgba(0,0,0,0)",
@@ -339,38 +341,41 @@ with st.container(border=True):
         )
 
 # ==============================================================================
-# BLOCO 3: INVESTIMENTOS AO LONGO DO TEMPO (APORTES + PATRIMÔNIO REAL & RENTABILIDADE)
+# BLOCO 3: INVESTIMENTOS AO LONGO DO TEMPO (APORTES + PATRIMÔNIO REAL VS PREVISTO)
 # ==============================================================================
 with st.container(border=True):
     st.subheader(f"💰 Investimentos ({granularity})")
     st.markdown(
-        '<div class="section-caption">Acompanhe o fluxo de aportes/resgates e o diagnóstico de patrimônio real, delta de juros e rentabilidade anual por carteira.</div>',
+        '<div class="section-caption">Acompanhe o fluxo líquido (Aporte − Resgate) e compare o saldo previsto pela planilha com o saldo real observado na conta em 12/YYYY.</div>',
         unsafe_allow_html=True,
     )
 
     tab_inv_flow, tab_inv_perf = st.tabs([
         f"📊 Fluxo de Aportes ({granularity})",
-        "🎯 Patrimônio Real & Rentabilidade (Anual)",
+        "🎯 Patrimônio Real vs Previsto (Anual)",
     ])
 
     with tab_inv_flow:
         inv_series = annual_history.build_investments_series(df_filtered, granularity=granularity, by_category=False)
         inv_total = float(inv_series["investimentos"].sum()) if not inv_series.empty else 0.0
+        inv_pos_tot = float(inv_series["aportes_pos"].sum()) if not inv_series.empty else 0.0
+        inv_neg_tot = float(inv_series["resgates_neg"].sum()) if not inv_series.empty else 0.0
         inv_avg = float(inv_series["investimentos"].mean()) if not inv_series.empty else 0.0
         inv_pct_rec = (inv_total / total_receita * 100.0) if total_receita else 0.0
 
         inv_h1, inv_h2, inv_h3 = st.columns([1.8, 1.0, 1.0], vertical_alignment="bottom")
         with inv_h1:
-            st.caption("Aportes positivos em verde e resgates líquidos em vermelho (aba `Previsão`).")
+            st.caption("Cada barra mostra o **Aporte Líquido (`Aporte − Resgate`)** da aba `Previsão` (verde = líquido positivo, vermelho = resgate líquido).")
         with inv_h2:
             show_inv_cum = st.toggle("Mostrar acumulado", value=True, key="hist_inv_cum")
         with inv_h3:
             split_inv_cat = st.toggle("Quebrar por carteira", value=False, key="hist_inv_split")
 
-        im1, im2, im3 = st.columns(3)
-        im1.metric("Aporte Líquido no Período", annual_history.format_brl(inv_total))
-        im2.metric(f"Média por {unit_label.capitalize()}", annual_history.format_brl(inv_avg))
-        im3.metric("% sobre a Receita", f"{inv_pct_rec:.1f}%")
+        im1, im2, im3, im4 = st.columns(4)
+        im1.metric("Aporte Líquido (Ap − Resg)", annual_history.format_brl(inv_total))
+        im2.metric("Aportes Brutos (+)", annual_history.format_brl(inv_pos_tot))
+        im3.metric("Resgates Brutos (−)", annual_history.format_brl(inv_neg_tot))
+        im4.metric(f"Média Líquida / {unit_label.capitalize()}", annual_history.format_brl(inv_avg), delta=f"{inv_pct_rec:.1f}% da Receita", delta_color="off")
 
         if split_inv_cat:
             inv_cat_df = annual_history.build_investments_series(df_filtered, granularity=granularity, by_category=True)
@@ -400,7 +405,7 @@ with st.container(border=True):
                     ),
                     secondary_y=True,
                 )
-            apply_clean_layout(fig_inv, height=370, barmode="relative")
+            apply_clean_layout(fig_inv, height=390, barmode="relative")
             if show_inv_cum:
                 fig_inv.update_yaxes(
                     title_text="Acumulado (R$)",
@@ -416,13 +421,19 @@ with st.container(border=True):
                 COLORS["invest_pos"] if v >= 0 else COLORS["invest_neg"]
                 for v in inv_series["investimentos"]
             ]
+            custom_ap = inv_series[["aportes_pos", "resgates_neg"]].to_numpy()
             fig_inv.add_trace(
                 go.Bar(
                     x=inv_series["periodo"],
                     y=inv_series["investimentos"],
-                    name="Aporte / Resgate",
+                    name="Aporte Líquido (Ap − Resg)",
                     marker_color=bar_colors,
-                    hovertemplate="<b>Aporte/Resgate</b>: R$ %{y:,.2f}<extra></extra>",
+                    customdata=custom_ap,
+                    hovertemplate=(
+                        "<b>Líquido (Ap − Resg)</b>: R$ %{y:,.2f}<br>"
+                        "Aportes (+): R$ %{customdata[0]:,.2f}<br>"
+                        "Resgates (−): R$ %{customdata[1]:,.2f}<extra></extra>"
+                    ),
                 ),
                 secondary_y=False,
             )
@@ -439,7 +450,7 @@ with st.container(border=True):
                     ),
                     secondary_y=True,
                 )
-            apply_clean_layout(fig_inv, height=370, barmode="group")
+            apply_clean_layout(fig_inv, height=390, barmode="group")
             if show_inv_cum:
                 fig_inv.update_yaxes(
                     title_text="Acumulado (R$)",
@@ -460,14 +471,14 @@ with st.container(border=True):
         if real_inv_df.empty:
             st.info("Nenhum fechamento real cadastrado em `annual_investments`. Cadastre em Backoffice → ETL → ETL Anual & Backup.")
         else:
-            pf_c1, pf_c2 = st.columns([2.2, 1.5], vertical_alignment="bottom")
+            pf_c1, pf_c2 = st.columns([2.2, 1.3], vertical_alignment="bottom")
             with pf_c1:
                 inv_preset = st.segmented_control(
                     "Carteiras analisadas",
                     options=["Todas (A+B+C+D)", "Investimentos (A+D)", "Reserva (A)", "Independência (D)", "Personalizar"],
-                    default="Investimentos (A+D)",
+                    default="Todas (A+B+C+D)",
                     key="hist_inv_perf_preset",
-                ) or "Investimentos (A+D)"
+                ) or "Todas (A+B+C+D)"
 
             preset_cat_map = {
                 "Todas (A+B+C+D)": ["A", "B", "C", "D"],
@@ -487,121 +498,135 @@ with st.container(border=True):
             else:
                 perf_cats = preset_cat_map[inv_preset]
                 with pf_c2:
-                    st.caption("Carteiras: **" + ", ".join(perf_cats) + "** • Cadastro de novos fechamentos em **Backoffice → ETL**.")
+                    show_cum_pocket = st.toggle(
+                        "Mostrar Aporte Acumulado (sem juros)",
+                        value=False,
+                        key="hist_inv_show_cum_pocket",
+                    )
+
+            if inv_preset == "Personalizar":
+                show_cum_pocket = st.toggle(
+                    "Mostrar Aporte Acumulado (sem juros)",
+                    value=False,
+                    key="hist_inv_show_cum_pocket_custom",
+                )
 
             if not perf_cats:
-                st.info("Selecione pelo menos uma carteira para exibir o diagnóstico de rentabilidade.")
+                st.info("Selecione pelo menos uma carteira para exibir a comparação.")
             else:
-                # Calcula sobre histórico completo para preservar saldo inicial do ano anterior e filtra pelos anos exibidos
                 perf_all_df = annual_history.build_investment_performance(df_all, real_inv_df, categories=perf_cats)
                 perf_df = perf_all_df[perf_all_df["ano"].isin(selected_years)].copy().reset_index(drop=True)
+                # Anos que possuem fechamento do ano anterior (para comparar Previsto vs Observado)
+                perf_comp_df = perf_df[perf_df["has_prev_year"] == True].copy().reset_index(drop=True)
 
                 if perf_df.empty:
                     st.info("Os anos selecionados no filtro superior ainda não possuem fechamento real cadastrado em `annual_investments`.")
                 else:
-                    last_row = perf_df.iloc[-1]
+                    last_row = perf_comp_df.iloc[-1] if not perf_comp_df.empty else perf_df.iloc[-1]
                     last_real = float(last_row["saldo_real"])
-                    last_ap_acum = float(last_row["aporte_acumulado"])
-                    delta_total_acum = round(last_real - last_ap_acum, 2)
-                    pct_sobre_aportado = (delta_total_acum / last_ap_acum * 100.0) if last_ap_acum > 0 else 0.0
-
-                    valid_rentabs = perf_df["rentabilidade_pct"].dropna()
-                    avg_rentab = float(valid_rentabs.mean()) if not valid_rentabs.empty else None
+                    last_prev = float(last_row["saldo_previsto"]) if pd.notna(last_row["saldo_previsto"]) else None
+                    last_delta = float(last_row["delta_real_previsto"]) if pd.notna(last_row["delta_real_previsto"]) else None
+                    sum_deltas = round(float(perf_comp_df["delta_real_previsto"].sum()), 2) if not perf_comp_df.empty else 0.0
 
                     pm1, pm2, pm3, pm4 = st.columns(4)
                     pm1.metric(
-                        f"Saldo Real ({last_row['competencia']})",
+                        f"Observado na Conta ({last_row['competencia']})",
                         annual_history.format_brl(last_real),
                     )
                     pm2.metric(
-                        f"Aporte Acumulado ({int(last_row['ano'])})",
-                        annual_history.format_brl(last_ap_acum),
+                        f"Previsto na Planilha ({last_row['competencia']})",
+                        annual_history.format_brl(last_prev) if last_prev is not None else "—",
                     )
                     pm3.metric(
-                        "Delta Juros / Rendimentos",
-                        annual_history.format_brl(delta_total_acum),
-                        delta=f"{pct_sobre_aportado:+.1f}% sobre aportado",
-                        delta_color="normal" if delta_total_acum >= 0 else "inverse",
+                        f"Delta em {int(last_row['ano'])} (Obs − Prev)",
+                        annual_history.format_brl(last_delta) if last_delta is not None else "—",
+                        delta="Acima do previsto" if (last_delta or 0) >= 0 else "Abaixo do previsto",
+                        delta_color="normal" if (last_delta or 0) >= 0 else "inverse",
                     )
                     pm4.metric(
-                        "Rentabilidade Média Anual",
-                        f"{avg_rentab:+.2f}%" if avg_rentab is not None else "—",
-                        delta=f"{len(valid_rentabs)} ano(s) apurados",
+                        "Soma dos Deltas no Período",
+                        annual_history.format_brl(sum_deltas),
+                        delta=f"{len(perf_comp_df)} fechamento(s) comparados",
                         delta_color="off",
                     )
 
                     g_left, g_right = st.columns([1.15, 1], gap="medium")
 
                     with g_left:
+                        st.markdown("**📈 Observado na Conta vs Previsto na Planilha (`12/YY`)**")
+                        plot_pat = perf_comp_df if not perf_comp_df.empty else perf_df
                         fig_pat = go.Figure()
                         fig_pat.add_trace(
                             go.Scatter(
-                                x=perf_df["ano"].astype(str),
-                                y=perf_df["saldo_real"],
-                                name="Saldo Real Observado (12/YY)",
+                                x=plot_pat["ano"].astype(str),
+                                y=plot_pat["saldo_real"],
+                                name="Observado na Conta (12/YY)",
                                 mode="lines+markers",
                                 line=dict(color=COLORS["receita"], width=3),
                                 marker=dict(size=7),
                                 fill="tozeroy",
                                 fillcolor="rgba(16, 185, 129, 0.08)",
-                                hovertemplate="<b>Saldo Real</b>: R$ %{y:,.2f}<extra></extra>",
+                                hovertemplate="<b>Observado Conta</b>: R$ %{y:,.2f}<extra></extra>",
                             )
                         )
-                        fig_pat.add_trace(
-                            go.Scatter(
-                                x=perf_df["ano"].astype(str),
-                                y=perf_df["aporte_acumulado"],
-                                name="Aporte Acumulado (sem juros)",
-                                mode="lines+markers",
-                                line=dict(color=COLORS["saidas"], width=2.5, dash="dot"),
-                                marker=dict(size=6),
-                                hovertemplate="<b>Aporte Acumulado</b>: R$ %{y:,.2f}<extra></extra>",
+                        if not perf_comp_df.empty:
+                            fig_pat.add_trace(
+                                go.Scatter(
+                                    x=perf_comp_df["ano"].astype(str),
+                                    y=perf_comp_df["saldo_previsto"],
+                                    name="Previsto Planilha (12/YY)",
+                                    mode="lines+markers",
+                                    line=dict(color=COLORS["saidas"], width=2.5, dash="dot"),
+                                    marker=dict(size=6),
+                                    hovertemplate="<b>Previsto Planilha</b>: R$ %{y:,.2f}<extra></extra>",
+                                )
                             )
-                        )
-                        apply_clean_layout(fig_pat, height=340)
-                        fig_pat.update_layout(title=dict(text="Patrimônio Real vs Aporte Acumulado", font=dict(size=14)))
+                        if show_cum_pocket:
+                            fig_pat.add_trace(
+                                go.Scatter(
+                                    x=plot_pat["ano"].astype(str),
+                                    y=plot_pat["aporte_acumulado"],
+                                    name="Aporte Acumulado (sem juros)",
+                                    mode="lines+markers",
+                                    line=dict(color="#94A3B8", width=2, dash="dash"),
+                                    marker=dict(size=5),
+                                    hovertemplate="<b>Aporte Acumulado</b>: R$ %{y:,.2f}<extra></extra>",
+                                )
+                            )
+                        apply_clean_layout(fig_pat, height=360)
                         st.plotly_chart(fig_pat, use_container_width=True)
 
                     with g_right:
-                        perf_plot = perf_df[perf_df["rentabilidade_pct"].notna()].copy()
+                        st.markdown("**📊 Delta Anual: Observado − Previsto (`R$`)**")
                         fig_delta = go.Figure()
                         d_colors = [
                             COLORS["invest_pos"] if v >= 0 else COLORS["invest_neg"]
-                            for v in perf_plot["delta_juros"]
-                        ]
-                        d_labels = [
-                            f"{r:+.1f}%" if pd.notna(r) else ""
-                            for r in perf_plot["rentabilidade_pct"]
+                            for v in perf_comp_df["delta_real_previsto"]
                         ]
                         fig_delta.add_trace(
                             go.Bar(
-                                x=perf_plot["ano"].astype(str),
-                                y=perf_plot["delta_juros"],
-                                name="Delta Juros / Rend. (R$)",
+                                x=perf_comp_df["ano"].astype(str),
+                                y=perf_comp_df["delta_real_previsto"],
+                                name="Delta (Obs − Prev)",
                                 marker_color=d_colors,
-                                text=d_labels,
-                                textposition="outside",
-                                hovertemplate="<b>Delta Juros</b>: R$ %{y:,.2f}<br><b>Rentab.</b>: %{text}<extra></extra>",
+                                hovertemplate="<b>Delta (Obs − Prev)</b>: R$ %{y:,.2f}<extra></extra>",
                             )
                         )
-                        apply_clean_layout(fig_delta, height=340)
-                        fig_delta.update_layout(
-                            title=dict(text="Delta de Juros/Rendimentos & Rentabilidade (%)", font=dict(size=14)),
-                            showlegend=False,
-                        )
+                        apply_clean_layout(fig_delta, height=360)
+                        fig_delta.update_layout(showlegend=False)
                         st.plotly_chart(fig_delta, use_container_width=True)
 
-                    with st.expander("📋 Tabela Diagnóstica Ano a Ano (Rentabilidade & Delta)", expanded=True):
-                        disp_perf = perf_df[
+                    with st.expander("📋 Tabela Factual Ano a Ano (Aportes, Resgates, Previsto vs Observado)", expanded=True):
+                        disp_perf = perf_comp_df[
                             [
                                 "ano",
                                 "saldo_inicial",
-                                "aporte_ano",
-                                "saldo_esperado",
+                                "aportes_pos",
+                                "resgates_neg",
+                                "aporte_liquido",
+                                "saldo_previsto",
                                 "saldo_real",
-                                "delta_juros",
-                                "rentabilidade_pct",
-                                "aporte_acumulado",
+                                "delta_real_previsto",
                             ]
                         ].copy()
                         st.dataframe(
@@ -611,18 +636,21 @@ with st.container(border=True):
                             column_config={
                                 "ano": st.column_config.NumberColumn("Ano", format="%d"),
                                 "saldo_inicial": st.column_config.NumberColumn("Saldo Inicial", format="R$ %.2f"),
-                                "aporte_ano": st.column_config.NumberColumn("Aporte Líquido", format="R$ %.2f"),
-                                "saldo_esperado": st.column_config.NumberColumn("Esperado (s/ Juros)", format="R$ %.2f"),
-                                "saldo_real": st.column_config.NumberColumn("Observado (12/YY)", format="R$ %.2f"),
-                                "delta_juros": st.column_config.NumberColumn("Delta Juros (R$)", format="R$ %.2f"),
-                                "rentabilidade_pct": st.column_config.NumberColumn("Rentab. (%)", format="%.2f%%"),
-                                "aporte_acumulado": st.column_config.NumberColumn("Aporte Acum.", format="R$ %.2f"),
+                                "aportes_pos": st.column_config.NumberColumn("Aportes (+)", format="R$ %.2f"),
+                                "resgates_neg": st.column_config.NumberColumn("Resgates (−)", format="R$ %.2f"),
+                                "aporte_liquido": st.column_config.NumberColumn("Líquido (Ap − Resg)", format="R$ %.2f"),
+                                "saldo_previsto": st.column_config.NumberColumn("Previsto Planilha (12/YY)", format="R$ %.2f"),
+                                "saldo_real": st.column_config.NumberColumn("Observado Conta (12/YY)", format="R$ %.2f"),
+                                "delta_real_previsto": st.column_config.NumberColumn("Delta (Obs − Prev)", format="R$ %.2f"),
                             },
                         )
+                        st.caption(
+                            "💡 **Previsto Planilha (`12/YY`)** = `Saldo Inicial + Aportes (+) + Resgates (−)` — corresponde exatamente ao saldo acumulado da aba `Investimentos` antes da atualização real de virada de ano."
+                        )
                         st.download_button(
-                            "📥 Exportar Diagnóstico CSV",
+                            "📥 Exportar Tabela CSV",
                             data=disp_perf.to_csv(index=False).encode("utf-8"),
-                            file_name=f"diagnostico_investimentos_{'_'.join(perf_cats).lower()}.csv",
+                            file_name=f"patrimonio_real_vs_previsto_{'_'.join(perf_cats).lower()}.csv",
                             mime="text/csv",
                             key="btn_dl_inv_perf_csv",
                         )

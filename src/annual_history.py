@@ -163,12 +163,14 @@ def build_investments_series(
     granularity: str = "Anual",
     by_category: bool = False,
 ) -> pd.DataFrame:
-    """Retorna a evolução de Investimentos (total + acumulado, ou quebrado por categoria)."""
+    """Retorna a evolução de Investimentos (aportes +, resgates -, líquido e acumulado, ou por carteira)."""
     norm = normalize_annual_balances_df(df)
     if norm.empty:
         if by_category:
             return pd.DataFrame(columns=["periodo", "periodo_dt", "categoria", "valor"])
-        return pd.DataFrame(columns=["periodo", "periodo_dt", "investimentos", "acumulado"])
+        return pd.DataFrame(
+            columns=["periodo", "periodo_dt", "aportes_pos", "resgates_neg", "investimentos", "acumulado"]
+        )
 
     with_p = _attach_period(norm, granularity)
     periods = (
@@ -181,10 +183,14 @@ def build_investments_series(
 
     if not by_category:
         inv_s = inv_df.groupby("periodo")["valor_categoria"].sum()
+        pos_s = inv_df[inv_df["valor_categoria"] > 0].groupby("periodo")["valor_categoria"].sum()
+        neg_s = inv_df[inv_df["valor_categoria"] < 0].groupby("periodo")["valor_categoria"].sum()
         out = periods.copy()
+        out["aportes_pos"] = out["periodo"].map(pos_s).fillna(0.0).round(2)
+        out["resgates_neg"] = out["periodo"].map(neg_s).fillna(0.0).round(2)
         out["investimentos"] = out["periodo"].map(inv_s).fillna(0.0).round(2)
         out["acumulado"] = out["investimentos"].cumsum().round(2)
-        return out[["periodo", "periodo_dt", "investimentos", "acumulado"]]
+        return out[["periodo", "periodo_dt", "aportes_pos", "resgates_neg", "investimentos", "acumulado"]]
 
     if inv_df.empty:
         return pd.DataFrame(columns=["periodo", "periodo_dt", "categoria", "valor"])
@@ -342,20 +348,23 @@ def build_investment_performance(
 ) -> pd.DataFrame:
     """Cruza aportes líquidos (annual_balances) com saldos reais 12/YYYY (annual_investments).
 
-    Calcula por ano: saldo_inicial, aporte_ano, aporte_acumulado, saldo_esperado,
-    saldo_real, delta_juros, delta_acumulado e rentabilidade_pct (Modified Dietz).
+    Retorna métricas estritamente factuais ano a ano:
+    saldo_inicial, aportes_pos, resgates_neg, aporte_liquido (Aporte - Resgate),
+    aporte_acumulado, saldo_previsto (Saldo Inicial + Líquido), saldo_real (12/YYYY)
+    e delta_real_previsto (Observado - Previsto).
     """
     cols = [
         "ano",
         "competencia",
         "saldo_inicial",
-        "aporte_ano",
+        "aportes_pos",
+        "resgates_neg",
+        "aporte_liquido",
         "aporte_acumulado",
-        "saldo_esperado",
+        "saldo_previsto",
         "saldo_real",
-        "delta_juros",
-        "delta_acumulado",
-        "rentabilidade_pct",
+        "delta_real_previsto",
+        "has_prev_year",
     ]
     if real_investments_df is None or real_investments_df.empty:
         return pd.DataFrame(columns=cols)
@@ -368,7 +377,6 @@ def build_investment_performance(
     if not selected_cats:
         return pd.DataFrame(columns=cols)
 
-    # Saldos reais agrupados por ano nas carteiras selecionadas
     rdf = real_investments_df.copy()
     rdf["ano"] = rdf["ano"].astype(int)
     rdf["categoria"] = rdf["categoria"].astype(str).str.strip().str.upper()
@@ -384,63 +392,52 @@ def build_investment_performance(
     if not years:
         return pd.DataFrame(columns=cols)
 
-    # Aportes líquidos por ano nas carteiras selecionadas
     norm_bal = normalize_annual_balances_df(balances_df)
     inv_bal = norm_bal[norm_bal["macro_categoria"] == INVESTIMENTOS_MACRO].copy()
+    pos_by_year: dict[int, float] = {}
+    neg_by_year: dict[int, float] = {}
+    liq_by_year: dict[int, float] = {}
+
     if not inv_bal.empty:
         inv_bal["cat_up"] = inv_bal["categoria"].str.upper()
-        aporte_by_year = (
-            inv_bal[inv_bal["cat_up"].isin(selected_cats)]
-            .groupby("ano")["valor_categoria"]
-            .sum()
-            .to_dict()
-        )
-    else:
-        aporte_by_year = {}
+        sub_bal = inv_bal[inv_bal["cat_up"].isin(selected_cats)]
+        liq_by_year = sub_bal.groupby("ano")["valor_categoria"].sum().to_dict()
+        pos_by_year = sub_bal[sub_bal["valor_categoria"] > 0].groupby("ano")["valor_categoria"].sum().to_dict()
+        neg_by_year = sub_bal[sub_bal["valor_categoria"] < 0].groupby("ano")["valor_categoria"].sum().to_dict()
 
     records: list[dict[str, Any]] = []
-    first_year = years[0]
     cum_aporte = 0.0
-    cum_delta = 0.0
 
     for yr in years:
         saldo_real = round(float(real_by_year.get(yr, 0.0)), 2)
-        aporte_ano = round(float(aporte_by_year.get(yr, 0.0)), 2)
-        has_prev = (yr - 1) in real_by_year
+        aportes_pos = round(float(pos_by_year.get(yr, 0.0)), 2)
+        resgates_neg = round(float(neg_by_year.get(yr, 0.0)), 2)
+        aporte_liquido = round(float(liq_by_year.get(yr, 0.0)), 2)
+        cum_aporte = round(cum_aporte + aporte_liquido, 2)
 
+        has_prev = (yr - 1) in real_by_year
         if has_prev:
             saldo_ini = round(float(real_by_year[yr - 1]), 2)
-            saldo_esperado = round(saldo_ini + aporte_ano, 2)
-            delta_juros = round(saldo_real - saldo_esperado, 2)
-            base_dietz = saldo_ini + 0.5 * aporte_ano
-            rentab_pct = round((delta_juros / base_dietz) * 100.0, 2) if base_dietz > 0 else None
+            saldo_previsto: float | None = round(saldo_ini + aporte_liquido, 2)
+            delta_rp: float | None = round(saldo_real - saldo_previsto, 2)
         else:
             saldo_ini = 0.0
-            # Primeiro ano (ex.: 2018): não temos saldo real anterior; usamos saldo_real como base inicial
-            saldo_esperado = round(aporte_ano, 2)
-            delta_juros = round(saldo_real - aporte_ano, 2) if yr == first_year and set(selected_cats) == set(INVESTMENT_CATEGORIES) else 0.0
-            rentab_pct = None
-
-        # Para o aporte acumulado ficar coerente mesmo em subconjuntos (ex.: A+D a partir do saldo inicial de 2018)
-        if not has_prev and yr == first_year and set(selected_cats) != set(INVESTMENT_CATEGORIES):
-            cum_aporte = round(saldo_real, 2)
-        else:
-            cum_aporte = round(cum_aporte + aporte_ano, 2)
-
-        cum_delta = round(cum_delta + delta_juros, 2)
+            saldo_previsto = None
+            delta_rp = None
 
         records.append(
             {
                 "ano": yr,
                 "competencia": f"12/{yr}",
                 "saldo_inicial": saldo_ini,
-                "aporte_ano": aporte_ano,
+                "aportes_pos": aportes_pos,
+                "resgates_neg": resgates_neg,
+                "aporte_liquido": aporte_liquido,
                 "aporte_acumulado": cum_aporte,
-                "saldo_esperado": saldo_esperado,
+                "saldo_previsto": saldo_previsto,
                 "saldo_real": saldo_real,
-                "delta_juros": delta_juros,
-                "delta_acumulado": cum_delta,
-                "rentabilidade_pct": rentab_pct,
+                "delta_real_previsto": delta_rp,
+                "has_prev_year": has_prev,
             }
         )
 
